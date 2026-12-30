@@ -41,3 +41,8 @@ Observed fields include pid, high_speed, driven, endpoint. These are coverage de
 - [uvm/usb20_monitor.svh](../uvm/usb20_monitor.svh)
 - [uvm/usb20_vip_pkg.sv](../uvm/usb20_vip_pkg.sv)
 - [uvm/seq/usb20_library.svh](../uvm/seq/usb20_library.svh)
+
+
+## Sequenced operations
+
+See [multi-step UVM operations](services.md) for command fields and an example.

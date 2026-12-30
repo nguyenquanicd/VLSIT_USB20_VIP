@@ -57,5 +57,21 @@
     "driven",
     "endpoint"
   ],
-  "injection": "UNKNOWN_DP"
+  "injection": "UNKNOWN_DP",
+  "service_sequences": [
+    "usb20_host_packet_seq",
+    "usb20_host_transaction_seq",
+    "usb20_control_request_seq",
+    "usb20_detect_chirps_seq",
+    "usb20_enumerate_device_seq",
+    "usb20_run_periodic_seq",
+    "usb20_host_negotiate_seq",
+    "usb20_split_phase_seq",
+    "usb20_class_request_seq",
+    "usb20_hid_get_report_seq",
+    "usb20_cdc_line_coding_seq",
+    "usb20_periodic_split_seq",
+    "usb20_split_calendar_seq",
+    "usb20_chain_seq"
+  ]
 }

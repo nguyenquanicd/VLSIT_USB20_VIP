@@ -1,0 +1,39 @@
+# USB20 sequenced operations
+
+Use usb20_service_types::periodic_ep or reservation_t for scheduling. Inspect returned PID, descriptor, schedule and missed-slot fields even on successful command dispatch. Endpoint NAK and STALL are protocol replies. Configure speed and timing before starting the host.
+
+## Example inside a UVM task
+
+```systemverilog
+usb20_enumerate_device_seq s = new();
+s.command.p_new_addr=5;
+s.command.p_recovery_ticks=5000;
+s.start(agent.sequencer);
+```
+
+[Service commands](../uvm/usb20_services.svh)
+
+| Sequence | Inputs | In/out | Outputs |
+|---|---|---|---|
+| usb20_host_packet_seq | p_pid, p_addr, p_ep, p_frame_no, p_data | — | — |
+| usb20_host_transaction_seq | p_token, p_addr, p_ep, p_toggle | p_data | p_response_pid |
+| usb20_control_request_seq | p_addr, p_setup_bytes, p_max_packet | p_data | p_ok |
+| usb20_detect_chirps_seq | p_min_ticks, p_max_ticks, p_timeout_ticks | — | p_locked |
+| usb20_enumerate_device_seq | p_new_addr, p_recovery_ticks | — | p_device_desc, p_config_desc, p_success |
+| usb20_run_periodic_seq | p_frames, p_ticks_per_slot | p_schedule | — |
+| usb20_host_negotiate_seq | p_min_k, p_timeout_ticks, p_chirp_ticks, p_pairs | — | p_success |
+| usb20_split_phase_seq | p_hub, p_port_no, p_addr, p_ep, p_token, p_complete, p_bulk, p_slow, p_toggle | p_payload | p_pid |
+| usb20_class_request_seq | p_addr, p_mps, p_iface, p_value, p_length, p_request, p_rd | p_data | p_ok |
+| usb20_hid_get_report_seq | p_addr, p_mps, p_iface, p_length, p_kind, p_id | — | p_data, p_ok |
+| usb20_cdc_line_coding_seq | p_addr, p_mps, p_iface, p_baud, p_stops, p_parity, p_width | — | p_ok |
+| usb20_periodic_split_seq | p_hub, p_port_no, p_addr, p_ep, p_iso, p_rd, p_slow, p_toggle, p_slot_ticks, p_complete_slots | p_payload | p_result |
+| usb20_split_calendar_seq | p_frames, p_first_frame, p_slot_ticks | p_entries | p_status |
+
+## Dependent operations
+
+Queue distinct usb20_item instances or the corresponding command classes (replace the final _seq with _cmd) in usb20_chain_seq.requests. The sequence locks the sequencer, clones each request and stores the completed copy in results. Override prepare_step to consume earlier results before sending the next request. first_error is zero based and defaults to −1. Set stop_on_error to zero to continue after a device error. Reset or watchdog abort always stops the chain.
+
+Each service uses the existing active driver's hooks and watchdog. Configure all arguments explicitly. Use command.completion and command.status first. Output and in/out arguments may be stale after cancellation. Inspect protocol fields for device outcomes. Sequencer ownership does not imply a continuous chip select or a bus lock.
+
+
+Runtime qualification remains deferred.

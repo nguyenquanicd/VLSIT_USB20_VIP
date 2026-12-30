@@ -8,6 +8,7 @@ class usb20_driver extends uvm_driver #(usb20_item);
   virtual function void post_drive(usb20_item item);
   endfunction
   task run_phase(uvm_phase phase);
+    usb20_service_item service;
     bit done,reset_seen;
     cfg.vif.idle();
     forever begin
@@ -28,7 +29,8 @@ class usb20_driver extends uvm_driver #(usb20_item);
                 cfg.vif.oe=1; cfg.vif.dp_out='x;
                 cfg.vif.tick();
                 cfg.vif.idle();
-              end else if(req.capture)
+              end else if($cast(service,req)) service.execute(cfg.vif);
+              else if(req.capture)
                 cfg.vif.capture_frame(req.words,req.responses,req.status);
               else if(req.extended_mode)
                 cfg.vif.transfer_block(req.opt_pid, req.opt_addr, req.opt_ep, req.opt_frame_number, req.opt_reset_bits,

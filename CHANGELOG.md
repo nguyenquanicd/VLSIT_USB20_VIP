@@ -45,3 +45,8 @@ See the [decoded transfer API](spec/monitor.md). Clone any published transaction
 ## Constrained stimulus and functional coverage
 
 See [sequence classes and monitor coverage](spec/stimulus.md). Runtime qualification remains deferred.
+
+
+## Sequenced operations
+
+See [multi-step UVM operations](spec/services.md) for command fields and an example.

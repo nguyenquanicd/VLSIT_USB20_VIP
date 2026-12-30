@@ -1,4 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
+package usb20_service_types;
+  timeunit 1ns; timeprecision 1ps;
+typedef struct {
+  bit [6:0] hub,port_no,addr;
+  bit [3:0] ep;
+  bit iso,rd,slow,toggle;
+  int unsigned period,phase,attempts,missed,result;
+  logic [31:0] payload[$];
+} reservation_t;
+typedef struct {
+  int unsigned addr,ep,period,phase,cost_ticks;
+  bit read_dir,iso,toggle;
+  logic [31:0] bytes[$];
+  int unsigned response,missed;
+} periodic_ep;
+endpackage
+
 interface usb20_if(input logic clk, rst_n);
   timeunit 1ns; timeprecision 1ps;
   // Only the active agent calls idle and transfer. Wire inputs to external pins.

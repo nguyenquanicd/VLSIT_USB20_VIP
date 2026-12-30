@@ -4,6 +4,7 @@ package usb20_vip_pkg;
   `include "uvm_macros.svh"
   `include "usb20_item.svh"
   `include "usb20_cfg.svh"
+  `include "usb20_services.svh"
   `include "usb20_driver.svh"
   `include "usb20_monitor.svh"
   `include "usb20_coverage.svh"

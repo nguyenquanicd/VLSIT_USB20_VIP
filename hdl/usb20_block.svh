@@ -254,12 +254,7 @@ task automatic enumerate_device(input bit [6:0] new_addr, input int unsigned rec
 endtask
 
 // Period and phase are in frames (FS) or microframes (HS). One descriptor per periodic endpoint.
-typedef struct {
-  int unsigned addr,ep,period,phase,cost_ticks;
-  bit read_dir,iso,toggle;
-  logic [31:0] bytes[$];
-  int unsigned response,missed;
-} periodic_ep;
+typedef usb20_service_types::periodic_ep periodic_ep;
 task automatic run_periodic(inout periodic_ep schedule[$],input int unsigned frames,ticks_per_slot);
   int ticks,slot_number;
   logic [31:0] info[$];
@@ -433,13 +428,7 @@ endtask
 
 // One exclusive bus scheduler. Reserve each split chain, including its retries,
 // before issuing the first token. An unoccupied microframe still receives SOF.
-typedef struct {
-  bit [6:0] hub,port_no,addr;
-  bit [3:0] ep;
-  bit iso,rd,slow,toggle;
-  int unsigned period,phase,attempts,missed,result;
-  logic [31:0] payload[$];
-} reservation_t;
+typedef usb20_service_types::reservation_t reservation_t;
 task automatic split_calendar(inout reservation_t entries[$],input int unsigned frames,
     input int unsigned first_frame,slot_ticks,output int status);
   int owner[],step[],reserved;
