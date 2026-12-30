@@ -1,4 +1,4 @@
-module usb20_checker(
+interface usb20_checker(
   input logic clk,
   input logic rst_n,
   input logic dp_out,
@@ -12,4 +12,4 @@ module usb20_checker(
     oe |-> !$isunknown({dp_out,dm_out})) else $error(usb20_chk_pkg::CHECK_ID);
   c_usb20_activity: cover property (@(posedge clk) disable iff (rst_n!==1'b1)
     oe || !dp_in || dm_in);
-endmodule
+endinterface
