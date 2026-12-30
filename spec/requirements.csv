@@ -1,0 +1,3 @@
+id,kind,expression,status
+USB20_001,ASSERT,"oe |-> !$isunknown({dp_out,dm_out})",NOT_RUN
+USB20_002,COVER,"oe || !dp_in || dm_in",NOT_RUN

@@ -1,0 +1,4 @@
+`ifndef USB20_VIP_DEFINES_SVH
+`define USB20_VIP_DEFINES_SVH
+`define USB20_VIP_CHECK_ID "USB20_001"
+`endif

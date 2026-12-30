@@ -1,0 +1,25 @@
+{
+  "id": "012",
+  "tag": "usb20",
+  "protocol": "USB 2.0",
+  "scope": "Full-speed digital D+/D- transmitter for ACK, NAK, STALL and token packets with CRC5 and NRZI stuffing",
+  "deferred": "DATA packets, host scheduling, high speed, PHY timing, receive and enumeration",
+  "outputs": {
+    "dp_out": 1,
+    "dm_out": 1,
+    "oe": 1
+  },
+  "inputs": {
+    "dp_in": 1,
+    "dm_in": 1
+  },
+  "request": {
+    "pid": 4,
+    "addr": 7,
+    "ep": 4
+  },
+  "qualification": "NOT_RUN",
+  "approved_gates": [],
+  "schema": "vlsit_preview/1",
+  "status": "UNQUALIFIED"
+}

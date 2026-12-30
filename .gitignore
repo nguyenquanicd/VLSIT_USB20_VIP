@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Simulation products and local editor files
+*.log
+*.vcd
+*.fst
+*.wlf
+*.fsdb
+*.vpd
+*.ucdb
+*.vdb/
+*.shm/
+obj_dir/
+simv
+simv.daidir/
+.DS_Store
+Thumbs.db
