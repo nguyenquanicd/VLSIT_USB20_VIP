@@ -37,7 +37,7 @@ task automatic transfer_block(
     oe=0; return;
   end
   if(pid>15 || addr>127 || ep>15 || frame_number>2047) begin status=1; return; end
-  if((pid==4 && high_speed) || pid inside {1,9,13,2,10,14,6}) begin transfer(pid[3:0],addr[6:0],ep[3:0],tmp); return; end
+  if(((pid inside {4,12}) && high_speed) || pid inside {1,9,13,2,10,14,6}) begin transfer(pid[3:0],addr[6:0],ep[3:0],tmp); return; end
   if(!(pid inside {3,11,7,15,5}) || words.size()>(high_speed?1024:1023)) begin status=1; return; end
   oe=1; dp_out=1; dm_out=0; ones=0;
   repeat(high_speed?31:7) emit_bit(0); emit_bit(1);
@@ -370,8 +370,10 @@ task automatic split_phase(input bit[6:0] hub,port_no,addr,input bit[3:0] ep,tok
   pid=0;
   if(!(token inside {1,9,13}) || (bulk && (slow || token==13))) return;
   split_token(hub,port_no,complete,slow,0,bulk?2:0);
-  host_packet(token,addr,ep,0,{});
-  if(!complete && token!=9) host_packet(toggle?11:3,0,0,0,payload);
+  if(!complete && token!=9) begin
+    host_packet(token,addr,ep,0,{});
+    host_emit(toggle?11:3,0,0,0,payload);
+  end else host_emit(token,addr,ep,0,{});
   capture_frame(received,info,rc);
   if(rc || !info.size()) return;
   pid=info[0];
@@ -432,7 +434,7 @@ task automatic periodic_split(input bit[6:0] hub,port_no,addr,input bit[3:0] ep,
             if(elapsed>=(3+j)*slot_ticks) begin result=0; break; end
             wait(elapsed>=(2+j)*slot_ticks);
             split_token(hub,port_no,1,slow,0,iso?1:3);
-            host_packet(rd?9:1,addr,ep,0,{});
+            host_emit(rd?9:1,addr,ep,0,{});
             capture_frame(chunk,info,rc);
             if(rc || !info.size()) begin result=0; break; end
             pid=info[0]; result=pid;
@@ -524,7 +526,7 @@ task automatic split_calendar(inout reservation_t entries[$],input int unsigned 
             end else if(k>=2 && !finished[i]) begin
               int pid;
               split_token(e.hub,e.port_no,1,e.slow,0,e.iso?1:3);
-              host_packet(e.rd?9:1,e.addr,e.ep,0,{});
+              host_emit(e.rd?9:1,e.addr,e.ep,0,{});
               capture_frame(chunk,info,rc);
               pid=rc || !info.size()?0:info[0];
               finished[i]=pid!=6;

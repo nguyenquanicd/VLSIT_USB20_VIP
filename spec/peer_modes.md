@@ -2,11 +2,11 @@
 
 ## Usage
 
-Interface requests support HID reports, idle and protocol, CDC line coding and line state. Key reports by (interface << 16) + (report type << 8) + ID. Enable split_hub and set hub_address on a high-speed responder. Start splits publish a request indexed by route_key(port,address,endpoint,read). Queue packet objects at translated[key] for complete splits. An empty route returns NYET. delay_cycles defers completion by that many attempts. ISO OUT fragments assemble before publication and ISO IN returns MDATA until the final packet.
+Interface requests support HID reports, idle and protocol, CDC line coding and line state. Key reports by (interface << 16) + (report type << 8) + ID. Enable split_hub and set hub_address on a high-speed responder. Start splits publish a request indexed by route_key(port,address,endpoint,read). For unattached ports queue packet objects at translated[key] for complete splits. An empty route returns NYET. delay_cycles defers completion by that many attempts. ISO OUT fragments assemble before publication and ISO IN returns MDATA until the final packet.
 
 ## Integration
 
-Supply the downstream outcome for each route. This packet interface does not instantiate a physical downstream USB bus.
+Attach usb20_tt_port per digital downstream bus or supply manual outcomes for unconnected routes. ISO forwarding buffers a full packet.
 
 Use sim/usb20_vip.f from the VIP root with the UVM library available. Instantiate optional interfaces explicitly. Assign one owner per driven signal and provide reset and a testbench timeout.
 
@@ -19,3 +19,8 @@ See [combined transfers](combinations.md), [advanced modes](modes.md), [profile 
 ## Status
 
 Design reference — USB 2.0 chapters 7–9. Runtime qualification is NOT_RUN. Stimulus policies cannot serve as independent RTL DUTs.
+
+
+## Downstream USB ports
+
+See [transaction translator wiring and completion handling](downstream.md).

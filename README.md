@@ -77,3 +77,8 @@ See [multi-step UVM operations](spec/services.md) for command fields and an exam
 ## Bulk transfers
 
 See [host retries, endpoint queues and passive observation](spec/bulk.md).
+
+
+## Downstream USB ports
+
+See [transaction translator wiring and completion handling](spec/downstream.md).

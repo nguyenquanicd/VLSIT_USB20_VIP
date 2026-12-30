@@ -69,3 +69,8 @@ See [response policy and reset behavior](spec/responder.md).
 ## Bulk transfers
 
 See [host retries, endpoint queues and passive observation](spec/bulk.md).
+
+
+## Downstream USB ports
+
+See [transaction translator wiring and completion handling](spec/downstream.md).

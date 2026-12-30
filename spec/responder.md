@@ -70,3 +70,8 @@ Each observation is a packet snapshot with a monotonically increasing ticket and
 ## Bulk transfers
 
 See [host retries, endpoint queues and passive observation](bulk.md).
+
+
+## Downstream USB ports
+
+See [transaction translator wiring and completion handling](downstream.md).

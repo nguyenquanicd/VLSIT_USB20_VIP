@@ -160,7 +160,15 @@ interface usb20_responder_if  (
       class_pending=-1;
     end
   endfunction
-  // Translator-side stimulus. The application provides downstream outcomes per route.
+  // Attached downstream ports use their own clocks and queues. Unattached
+  // routes retain the original application-provided completion policy.
+  mailbox #(packet) port_work[int];
+  bit translating[int];
+  function automatic void attach_port(input int port_no);
+    if(port_no<1 || port_no>127 || port_work.exists(port_no))
+      $fatal(1,"Invalid or duplicate USB translator port");
+    port_work[port_no]=new();
+  endfunction
   packet translated[int][$];
   packet partial_iso[int];
   function automatic int route_key(input int port_no,addr,ep,input bit rd);
@@ -171,7 +179,7 @@ interface usb20_responder_if  (
     int route,ep,addr,port_no,et,pid,rc,n;
     logic [31:0] bytes[$],info[$],segment[$];
     bit complete,rd;
-    if(token[6:0]!=hub_address) return;
+    if(token[6:0]!=hub_address || token[14:8]==0) return;
     port_no=token[14:8]; complete=token[7]; et=token[18:17];
     link.capture_frame(bytes,info,rc);
     if(rc || !bytes.size() || !info.size() || !(info[0] inside {1,9,13})) return;
@@ -181,7 +189,10 @@ interface usb20_responder_if  (
       if(!translated.exists(route) || !translated[route].size()) begin send_packet(6,{}); return; end
       r=translated[route][0];
       if(r.delay_cycles) begin r.delay_cycles--; send_packet(6,{}); return; end
-      if(r.code inside {2,6,10,14}) begin
+      if(port_work.exists(port_no) && (r.meta[18:17]!=et || r.side[0]!=pid)) begin
+        send_packet(6,{}); return;
+      end
+      if(r.code inside {2,6,10,12,14}) begin
         send_packet(r.code,{}); void'(translated[route].pop_front()); return;
       end
       if(rd) begin
@@ -207,10 +218,26 @@ interface usb20_responder_if  (
         partial_iso.delete(route);
       end
     end
+    q.count=q.data.size();
+    if(port_work.exists(port_no)) begin
+      packet work_item;
+      if(!(et==1 && !rd)) begin
+        if(translating.exists(route) || (translated.exists(route) && translated[route].size())) begin
+          if(et inside {0,2}) send_packet(10,{});
+          return;
+        end
+        translating[route]=1;
+      end
+      work_item=new q; work_item.epoch=reset_epoch;
+      port_work[port_no].put(work_item);
+    end
     notify_request(q);
     if(et inside {0,2}) send_packet(2,{});
   endtask
   task automatic idle();
+    packet stale;
+    translating.delete();
+    foreach(port_work[i]) while(port_work[i].try_get(stale)) begin end
     control_out.delete(); class_pending=-1; translated.delete(); partial_iso.delete();
     pending_configuration=-1; pending_halt=-1; halt_in=0; halt_out=0;
     hid_idle.delete(); hid_protocol.delete(); line_state.delete();
@@ -371,3 +398,85 @@ interface usb20_responder_if  (
 
   endfunction
 endinterface
+
+
+// One independent transaction translator per port. The upstream and
+// downstream links share reset but use different bit clocks.
+module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
+                       parameter int unsigned TIMEOUT_BITS=0)
+    (usb20_responder_if hub,input logic bit_clk,
+     input wire dp_in,dm_in,output wire dp_out,dm_out,oe);
+  timeunit 1ns; timeprecision 1ps;
+  import usb20_responder_pkg::*;
+  usb20_if bus(bit_clk,hub.rst_n);
+  assign bus.dp_in=LOW_SPEED?dm_in:dp_in;
+  assign bus.dm_in=LOW_SPEED?dp_in:dm_in;
+  assign dp_out=LOW_SPEED?bus.dm_out:bus.dp_out;
+  assign dm_out=LOW_SPEED?bus.dp_out:bus.dm_out;
+  assign oe=bus.oe;
+  longint unsigned forwarded,errors;
+
+  task automatic execute(input packet q,output packet result);
+    logic [31:0] bytes[$],info[$];
+    int unsigned status,et,ep,token;
+    bit iso,slow;
+    result=new(); result.id=q.id; result.meta=q.meta; result.side=q.side;
+    result.epoch=q.epoch; result.address=q.address; result.write=q.write;
+    result.code=12;
+    token=q.side[0]; ep=(q.id>>1)&15; et=q.meta[18:17];
+    iso=et==1; slow=iso?0:q.meta[15];
+    if(slow!=LOW_SPEED || (slow && (et inside {1,2})) ||
+       (token==13 && (ep || et || q.data.size()!=8 || q.side[1]!=3))) return;
+    if(q.data.size()>(slow?8:iso?1023:64)) return;
+    // Start only at a local launch edge, even for an asynchronous SSPLIT.
+    bus.tick();
+    if(q.write) begin
+      bus.host_packet(token,q.address,ep,0,{});
+      bus.host_emit(q.side[1],0,0,0,q.data);
+      if(iso) begin result.code=2; repeat(2) bus.tick(); return; end
+    end else bus.host_emit(9,q.address,ep,0,{});
+    bus.capture_frame(bytes,info,status);
+    if(status || !info.size()) return;
+    if(q.write) begin
+      if(info[0] inside {2,10,14}) result.code=info[0];
+    end else if(!iso && (info[0] inside {10,14})) result.code=info[0];
+    else if((info[0]==3 || (!iso && info[0]==11)) &&
+            bytes.size()<=(slow?8:iso?1023:64)) begin
+      result.code=info[0]; result.data=bytes; result.count=bytes.size();
+      if(!iso) begin
+        repeat(2) bus.tick();
+        bus.host_packet(2,0,0,0,{});
+      end
+    end
+    repeat(2) bus.tick();
+  endtask
+
+  task automatic run_port();
+    packet q,r;
+    forever begin
+      hub.port_work[PORT_NO].get(q);
+      if(q.epoch!=hub.reset_epoch) continue;
+      execute(q,r);
+      if(hub.rst_n!==1 || q.epoch!=hub.reset_epoch) continue;
+      if(r.code==12) errors++; else forwarded++;
+      if(q.meta[18:17]!=1 || !q.write) begin
+        hub.translated[q.id].push_back(r);
+        hub.translating.delete(q.id);
+      end
+    end
+  endtask
+
+  initial begin
+    hub.attach_port(PORT_NO);
+    bus.high_speed=0; bus.capture_timeout=TIMEOUT_BITS;
+    forever begin
+      bus.idle();
+      wait(hub.rst_n===1);
+      fork
+        run_port();
+        wait(hub.rst_n!==1);
+      join_any
+      disable fork;
+    end
+  end
+endmodule

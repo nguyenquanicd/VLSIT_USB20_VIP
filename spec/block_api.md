@@ -54,3 +54,8 @@ See the [combined mode API](combinations.md). Runtime qualification is deferred.
 ## HID and CDC control responses plus high-speed hub translation
 
 See the [peer and monitor API](peer_modes.md). Runtime qualification is deferred.
+
+
+## Downstream USB ports
+
+See [transaction translator wiring and completion handling](downstream.md).

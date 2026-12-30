@@ -38,7 +38,7 @@
   "advanced_modes": "Periodic interrupt and isochronous hub splits",
   "combinations": "SOF scheduling with multiple periodic hub routes",
   "peer_features": "HID and CDC control responses plus high-speed hub translation",
-  "peer_constraints": "Supply the downstream outcome for each route. This packet interface does not instantiate a physical downstream USB bus.",
+  "peer_constraints": "Attach usb20_tt_port per digital downstream bus or supply manual outcomes for unconnected routes. ISO forwarding buffers a full packet.",
   "decoder": "USB FS and HS packet boundaries",
   "decoder_config": "Set monitor_hs to the active speed. Supply one sample per bit at the link bit clock.",
   "stimulus_classes": [
@@ -82,5 +82,6 @@
   "responder_api": "post",
   "responder_policy": "Endpoint-routed IN packets",
   "bulk_in_mask": 0,
-  "bulk_out_mask": 0
+  "bulk_out_mask": 0,
+  "downstream_module": "usb20_tt_port"
 }

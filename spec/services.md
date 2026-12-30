@@ -47,3 +47,8 @@ The decoder checks CRC5 for token and SPLIT fields and CRC16 for data including 
 ## Bulk transfers
 
 See [host retries, endpoint queues and passive observation](bulk.md).
+
+
+## Downstream USB ports
+
+See [transaction translator wiring and completion handling](downstream.md).
