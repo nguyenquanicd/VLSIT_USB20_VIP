@@ -57,3 +57,8 @@ See the [combined mode API](spec/combinations.md). Runtime qualification is defe
 ## HID and CDC control responses plus high-speed hub translation
 
 See the [peer and monitor API](spec/peer_modes.md). Runtime qualification is deferred.
+
+
+## USB FS and HS packet boundaries
+
+See the [decoded transfer API](spec/monitor.md). Clone any published transaction before retaining or modifying it. Runtime qualification is deferred.
