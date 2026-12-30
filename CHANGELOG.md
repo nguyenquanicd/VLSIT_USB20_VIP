@@ -74,3 +74,8 @@ See [host retries, endpoint queues and passive observation](spec/bulk.md).
 ## Downstream USB ports
 
 See [transaction translator wiring and completion handling](spec/downstream.md).
+
+
+## Streaming USB translator
+
+[ISO fragment forwarding, late errors and downstream frame markers](spec/downstream.md#streaming-iso-out) are available on attached ports.

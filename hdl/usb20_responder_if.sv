@@ -5,6 +5,7 @@ package usb20_responder_pkg;
     longint unsigned ticket;
     int unsigned epoch;
     bit needs_reply;
+    usb20_service_types::iso_pipe stream;
     bit [63:0] address;
     bit [31:0] id,meta,code;
     bit write;
@@ -163,7 +164,20 @@ interface usb20_responder_if  (
   // Attached downstream ports use their own clocks and queues. Unattached
   // routes retain the original application-provided completion policy.
   mailbox #(packet) port_work[int];
-  bit translating[int];
+  bit translating[int],stream_iso[int],forward_sof[int];
+  bit frame_seen;
+  longint unsigned sof_generation;
+  task automatic accept_sof(input bit [10:0] frame);
+    packet marker;
+    if(frame_seen && frame_number==frame) return;
+    frame_seen=1; frame_number=frame; sof_generation++;
+    foreach(port_work[port_no]) begin
+      if(!forward_sof.exists(port_no) || !forward_sof[port_no]) continue;
+      marker=new(); marker.side.push_back(5); marker.address=frame;
+      marker.epoch=reset_epoch; marker.ticket=sof_generation;
+      port_work[port_no].put(marker);
+    end
+  endtask
   function automatic void attach_port(input int port_no);
     if(port_no<1 || port_no>127 || port_work.exists(port_no))
       $fatal(1,"Invalid or duplicate USB translator port");
@@ -174,6 +188,25 @@ interface usb20_responder_if  (
   function automatic int route_key(input int port_no,addr,ep,input bit rd);
     return (port_no<<12)|(addr<<5)|(ep<<1)|rd;
   endfunction
+  task automatic stream_completion(input int route,input packet r);
+    logic [31:0] segment[$];
+    int n;
+    bit last;
+    if(r.stream.failed) begin
+      void'(translated[route].pop_front());
+      send_packet(12,{}); return;
+    end
+    n=r.stream.octets.size()-r.stream.consumed;
+    if(!n && !r.stream.sealed) begin send_packet(6,{}); return; end
+    last=r.stream.sealed && n<=188;
+    if(n>188) n=188;
+    repeat(n) begin
+      segment.push_back(r.stream.octets[r.stream.consumed]);
+      r.stream.consumed++;
+    end
+    if(last) void'(translated[route].pop_front());
+    send_packet(last?3:15,segment);
+  endtask
   task automatic split_service(input logic [18:0] token);
     packet q,r;
     int route,ep,addr,port_no,et,pid,rc,n;
@@ -191,6 +224,9 @@ interface usb20_responder_if  (
       if(r.delay_cycles) begin r.delay_cycles--; send_packet(6,{}); return; end
       if(port_work.exists(port_no) && (r.meta[18:17]!=et || r.side[0]!=pid)) begin
         send_packet(6,{}); return;
+      end
+      if(r.stream!=null && et==1 && rd) begin
+        stream_completion(route,r); return;
       end
       if(r.code inside {2,6,10,12,14}) begin
         send_packet(r.code,{}); void'(translated[route].pop_front()); return;
@@ -210,12 +246,42 @@ interface usb20_responder_if  (
       if(rc || !info.size() || !(info[0] inside {3,11})) return;
       q.side.push_back(info[0]); q.data=bytes;
       if(et==1) begin
-        if(token[15]) partial_iso[route]=q;
-        else if(partial_iso.exists(route)) begin
-          q=partial_iso[route]; foreach(bytes[k]) q.data.push_back(bytes[k]);
+        bit streaming;
+        streaming=stream_iso.exists(port_no) && stream_iso[port_no];
+        if(token[15] && partial_iso.exists(route)) begin
+          if(partial_iso[route].stream!=null) partial_iso[route].stream.failed=1;
+          partial_iso.delete(route);
+        end
+        if(pid!=1 || info[0]!=3 || bytes.size()>188 || (!token[16] && bytes.size()!=188)) begin
+          if(partial_iso.exists(route) && partial_iso[route].stream!=null)
+            partial_iso[route].stream.failed=1;
+          partial_iso.delete(route); return;
+        end
+        if(token[15]) begin
+          if(streaming) q.stream=new();
+          partial_iso[route]=q;
+        end else if(partial_iso.exists(route)) begin
+          q=partial_iso[route];
+          if(q.data.size()+bytes.size()>1023 || (q.stream!=null && q.stream.failed)) begin
+            if(q.stream!=null) q.stream.failed=1;
+            partial_iso.delete(route); return;
+          end
+          foreach(bytes[k]) q.data.push_back(bytes[k]);
         end else return;
+        if(streaming) begin
+          foreach(bytes[k]) q.stream.octets.push_back(bytes[k][7:0]);
+          q.stream.sealed=token[16];
+          if(token[15]) begin
+            packet work_item;
+            work_item=new q; work_item.epoch=reset_epoch;
+            port_work[port_no].put(work_item);
+          end
+        end
         if(!token[16]) return;
         partial_iso.delete(route);
+        if(streaming) begin
+          q.count=q.data.size(); q.stream=null; notify_request(q); return;
+        end
       end
     end
     q.count=q.data.size();
@@ -236,7 +302,7 @@ interface usb20_responder_if  (
   endtask
   task automatic idle();
     packet stale;
-    translating.delete();
+    frame_seen=0; translating.delete();
     foreach(port_work[i]) while(port_work[i].try_get(stale)) begin end
     control_out.delete(); class_pending=-1; translated.delete(); partial_iso.delete();
     pending_configuration=-1; pending_halt=-1; halt_in=0; halt_out=0;
@@ -255,7 +321,11 @@ interface usb20_responder_if  (
     if(rc || !info.size() || !payload.size()) return;
     pid=info[0]; ep=payload[0][10:7];
     if(split_hub && high_speed && pid==8) begin split_service(payload[0]); return; end
-    if(pid==5) begin frame_number=payload[0]; return; end
+    if(pid==5) begin
+      if(split_hub && high_speed) accept_sof(payload[0][10:0]);
+      else frame_number=payload[0];
+      return;
+    end
     if(payload[0][6:0]!=device_address) return;
     if(pid==4 && high_speed) begin
       if(iso_out[ep]) return;
@@ -403,7 +473,9 @@ endinterface
 // One independent transaction translator per port. The upstream and
 // downstream links share reset but use different bit clocks.
 module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
-                       parameter int unsigned TIMEOUT_BITS=0)
+                       parameter int unsigned TIMEOUT_BITS=0,
+                       parameter bit STREAM_ISO=1,parameter bit FORWARD_SOF=1,
+                       parameter int unsigned ISO_LEAD_BITS=64)
     (usb20_responder_if hub,input logic bit_clk,
      input wire dp_in,dm_in,output wire dp_out,dm_out,oe);
   timeunit 1ns; timeprecision 1ps;
@@ -414,7 +486,17 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
   assign dp_out=LOW_SPEED?bus.dm_out:bus.dp_out;
   assign dm_out=LOW_SPEED?bus.dp_out:bus.dm_out;
   assign oe=bus.oe;
-  longint unsigned forwarded,errors;
+  longint unsigned forwarded,errors,frame_markers,missed_markers;
+  task automatic emit_marker(input packet q);
+    bus.tick();
+    if(q.ticket!=hub.sof_generation) begin missed_markers++; return; end
+    if(LOW_SPEED) begin
+      // finish_packet drives two SE0 bits followed by the normalized idle J.
+      bus.oe=1; bus.finish_packet(0);
+      repeat(2) bus.tick();
+    end else bus.host_packet(5,0,0,q.address,{});
+    frame_markers++;
+  endtask
 
   task automatic execute(input packet q,output packet result);
     logic [31:0] bytes[$],info[$];
@@ -430,11 +512,33 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
     if(q.data.size()>(slow?8:iso?1023:64)) return;
     // Start only at a local launch edge, even for an asynchronous SSPLIT.
     bus.tick();
+    if(iso && q.write && q.stream!=null) begin
+      repeat(ISO_LEAD_BITS) bus.tick();
+      if(q.stream.failed) return;
+      bus.host_packet(1,q.address,ep,0,{});
+      bus.emit_iso_stream(q.stream);
+      if(!q.stream.failed) result.code=2;
+      repeat(2) bus.tick();
+      return;
+    end
     if(q.write) begin
       bus.host_packet(token,q.address,ep,0,{});
       bus.host_emit(q.side[1],0,0,0,q.data);
       if(iso) begin result.code=2; repeat(2) bus.tick(); return; end
     end else bus.host_emit(9,q.address,ep,0,{});
+    if(iso && STREAM_ISO && !q.write) begin
+      result.stream=new();
+      bus.iso_rx=result.stream;
+      hub.translated[q.id].push_back(result);
+      bus.capture_frame(bytes,info,status);
+      bus.iso_rx=null;
+      result.stream.failed=status!=0 || !info.size() || info[0]!=3 ||
+                           result.stream.octets.size()!=bytes.size();
+      if(!result.stream.failed) result.code=3;
+      result.stream.sealed=1;
+      repeat(2) bus.tick();
+      return;
+    end
     bus.capture_frame(bytes,info,status);
     if(status || !info.size()) return;
     if(q.write) begin
@@ -456,11 +560,12 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
     forever begin
       hub.port_work[PORT_NO].get(q);
       if(q.epoch!=hub.reset_epoch) continue;
+      if(q.side[0]==5) begin emit_marker(q); continue; end
       execute(q,r);
       if(hub.rst_n!==1 || q.epoch!=hub.reset_epoch) continue;
       if(r.code==12) errors++; else forwarded++;
       if(q.meta[18:17]!=1 || !q.write) begin
-        hub.translated[q.id].push_back(r);
+        if(r.stream==null) hub.translated[q.id].push_back(r);
         hub.translating.delete(q.id);
       end
     end
@@ -468,9 +573,11 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
 
   initial begin
     hub.attach_port(PORT_NO);
+    hub.forward_sof[PORT_NO]=FORWARD_SOF;
+    hub.stream_iso[PORT_NO]=STREAM_ISO && !LOW_SPEED;
     bus.high_speed=0; bus.capture_timeout=TIMEOUT_BITS;
     forever begin
-      bus.idle();
+      bus.iso_rx=null; bus.idle();
       wait(hub.rst_n===1);
       fork
         run_port();

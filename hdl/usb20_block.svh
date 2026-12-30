@@ -66,6 +66,8 @@ function automatic int unsigned transaction_cost(int unsigned octets);
   return (high_speed?320:144)+((octets*8+32)*7+5)/6;
 endfunction
 int unsigned capture_timeout=0;
+usb20_service_types::iso_pipe iso_rx;
+
 task automatic capture_frame(output logic [31:0] words[$],responses[$],output int unsigned status);
   bit done;
   fork begin
@@ -129,6 +131,19 @@ task automatic receive_packet(
       run_len=0;
     end else begin
       stream.push_back(v); run_len=v?run_len+1:0;
+      if(iso_rx!=null && stream.size()%8==0) begin
+        logic [7:0] octet;
+        n=stream.size();
+        if(n==8 || n==16) begin
+          for(int k=0;k<8;k++) octet[k]=stream[n-8+k];
+          if(octet!==(n==8?8'h80:8'hc3)) begin status=2; return; end
+        end else if(n>=40) begin
+          // Two trailing bytes could still be CRC16.
+          if(iso_rx.octets.size()>=1023) begin status=2; return; end
+          for(int k=0;k<8;k++) octet[k]=stream[n-24+k];
+          iso_rx.octets.push_back(octet);
+        end
+      end
     end
     sample_edge();
   end
@@ -651,4 +666,32 @@ task automatic endpoint_status(input bit [6:0] addr,input bit [3:0] ep,
   control_request(addr,setup,high_speed?64:8,bytes,ok);
   if(!ok || bytes.size()!=2 || $isunknown(bytes[0][0])) begin ok=0; return; end
   halted=bytes[0][0];
+endtask
+
+
+// Serialize one FS DATA0 packet without stopping the bit clock between
+// high-speed fragments. Poison CRC on starvation instead of a valid short OUT.
+task automatic emit_iso_stream(input usb20_service_types::iso_pipe pipe);
+  bit [15:0] crc;
+  bit [7:0] pid,octet;
+  bit mix;
+  crc='1; pid=8'hc3;
+  oe=1; dp_out=1; dm_out=0; ones=0;
+  repeat(7) emit_bit(0); emit_bit(1);
+  for(int j=0;j<8;j++) emit_bit(pid[j]);
+  while(!pipe.failed) begin
+    if(pipe.consumed==pipe.octets.size()) begin
+      if(!pipe.sealed) pipe.failed=1;
+      break;
+    end
+    octet=pipe.octets[pipe.consumed]; pipe.consumed++;
+    for(int j=0;j<8;j++) begin
+      mix=crc[0]^octet[j]; crc>>=1;
+      if(mix) crc^=16'ha001;
+      emit_bit(octet[j]);
+    end
+  end
+  if(pipe.failed) crc[0]=!crc[0];
+  for(int j=0;j<16;j++) emit_bit(!crc[j]);
+  finish_packet(0);
 endtask

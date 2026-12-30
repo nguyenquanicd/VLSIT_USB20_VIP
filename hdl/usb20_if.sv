@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package usb20_service_types;
   timeunit 1ns; timeprecision 1ps;
+  // The producer appends bytes. The consumer advances its own cursor.
+  class iso_pipe;
+    logic [7:0] octets[$];
+    int unsigned consumed;
+    bit sealed,failed;
+  endclass
 typedef struct {
   bit [6:0] hub,port_no,addr;
   bit [3:0] ep;

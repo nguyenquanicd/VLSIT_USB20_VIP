@@ -6,7 +6,7 @@ Interface requests support HID reports, idle and protocol, CDC line coding and l
 
 ## Integration
 
-Attach usb20_tt_port per digital downstream bus or supply manual outcomes for unconnected routes. ISO forwarding buffers a full packet.
+Attach usb20_tt_port per digital downstream bus or supply manual outcomes for unconnected routes. Set STREAM_ISO for incremental forwarding and schedule one ISO OUT fragment per microframe.
 
 Use sim/usb20_vip.f from the VIP root with the UVM library available. Instantiate optional interfaces explicitly. Assign one owner per driven signal and provide reset and a testbench timeout.
 
