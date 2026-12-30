@@ -76,7 +76,9 @@
     "usb20_ping_seq",
     "usb20_bulk_transfer_seq",
     "usb20_endpoint_halt_seq",
-    "usb20_endpoint_status_seq"
+    "usb20_endpoint_status_seq",
+    "usb20_select_interface_seq",
+    "usb20_get_interface_seq"
   ],
   "monitor_extension": "High-speed PING and packet CRC",
   "responder_api": "post",

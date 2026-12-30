@@ -141,7 +141,15 @@ class usb20_monitor extends uvm_monitor;
   endfunction
   // Track successful SET_CONFIGURATION and endpoint CLEAR_FEATURE
   // transfers separately for each device. A new SETUP supersedes old state.
-  typedef struct packed {bit config_change,rd; bit [3:0] ep;} toggle_action_t;
+  usb20_service_types::interface_map interfaces[bit [6:0]];
+  function bit register_configuration(bit [6:0] addr,logic [31:0] bytes[$]);
+    usb20_service_types::interface_map m;
+    if(interfaces.exists(addr)) m=interfaces[addr]; else m=new();
+    if(!m.install(bytes)) return 0;
+    interfaces[addr]=m;
+    return 1;
+  endfunction
+  typedef struct packed {bit alt_change; bit [7:0] num,value; bit config_change,rd; bit [3:0] ep;} toggle_action_t;
   toggle_action_t staged[bit[6:0]],action;
   bit [6:0] control_address;
   int control_step;
@@ -160,7 +168,10 @@ class usb20_monitor extends uvm_monitor;
         control_step=0;
         if(pkt.pid!=3 || pkt.words.size()!=8 || pkt.words[6] || pkt.words[7]) return;
         action='0;
+        action.value=pkt.words[2]; action.num=pkt.words[4];
         if(pkt.words[0]==0 && pkt.words[1]==9) action.config_change=1;
+        else if(pkt.words[0]==1 && pkt.words[1]==11 && !pkt.words[3] && !pkt.words[5])
+          action.alt_change=1;
         else if(pkt.words[0]==2 && pkt.words[1]==1 && !pkt.words[2] &&
                 !pkt.words[3] && !pkt.words[4][6:4] && !pkt.words[5]) begin
           action.ep=pkt.words[4][3:0]; action.rd=pkt.words[4][7];
@@ -178,7 +189,17 @@ class usb20_monitor extends uvm_monitor;
       4: begin
         if(pkt.pid==2) begin
           action=staged[control_address];
-          if(action.config_change) begin
+          if(action.alt_change) begin
+            if(interfaces.exists(control_address)) begin
+              bit [31:0] changed;
+              changed=interfaces[control_address].switch_to(action.num,action.value);
+              for(int i=1;i<16;i++) begin
+                if(changed[i]) reset_pipe(control_address,i,0);
+                if(changed[16+i]) reset_pipe(control_address,i,1);
+              end
+            end
+          end else if(action.config_change) begin
+            if(interfaces.exists(control_address)) interfaces[control_address].configure(action.value);
             for(int i=1;i<16;i++) begin
               reset_pipe(control_address,i,0); reset_pipe(control_address,i,1);
             end
@@ -201,7 +222,10 @@ class usb20_monitor extends uvm_monitor;
       finish_bulk(1);
       if(pkt.pid==8) begin ignore_split=1; return; end
       if(ignore_split) begin ignore_split=0; return; end
-      if(!(pkt.pid inside {1,4,9}) || !pkt.endpoint ||
+      if(!(pkt.pid inside {1,4,9}) || !pkt.endpoint) return;
+      if(interfaces.exists(pkt.address)) begin
+        if(!interfaces[pkt.address].active.bulk[{(pkt.pid==9),pkt.endpoint}]) return;
+      end else if(
          !(pkt.pid==9?cfg.bulk_in_mask[pkt.endpoint]:cfg.bulk_out_mask[pkt.endpoint])) return;
       transaction=usb20_bulk_event::type_id::create("bulk");
       transaction.token=pkt.pid; transaction.address=pkt.address;
@@ -291,6 +315,7 @@ class usb20_monitor extends uvm_monitor;
         if(!in_reset) begin
           terminate_partial(1); finish_bulk(1); expected_toggle.delete(); ignore_split=0;
           staged.delete(); control_step=0;
+          foreach(interfaces[a]) interfaces[a].configure(0);
         end
         in_reset=1; continue;
       end

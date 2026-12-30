@@ -56,3 +56,7 @@ endtask
 ~~~
 
 See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), chapters 8 and 9. Static compilation only. Runtime qualification is deferred.
+
+## Alternate settings
+
+See [interface selection](interfaces.md) for GET_INTERFACE, SET_INTERFACE and descriptor-based endpoint routing.

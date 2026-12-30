@@ -43,3 +43,7 @@ The decoder checks CRC5 for token and SPLIT fields and CRC16 for data including 
 ## Bulk transfers
 
 See [host retries, endpoint queues and passive observation](bulk.md).
+
+## Alternate settings
+
+See [interface selection](interfaces.md) for GET_INTERFACE, SET_INTERFACE and descriptor-based endpoint routing.

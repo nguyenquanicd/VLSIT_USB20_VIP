@@ -75,3 +75,7 @@ See [host retries, endpoint queues and passive observation](bulk.md).
 ## Downstream USB ports
 
 See [transaction translator wiring and completion handling](downstream.md).
+
+## Alternate settings
+
+See [interface selection](interfaces.md) for GET_INTERFACE, SET_INTERFACE and descriptor-based endpoint routing.

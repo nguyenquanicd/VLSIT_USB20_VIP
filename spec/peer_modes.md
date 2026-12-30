@@ -24,3 +24,7 @@ Design reference — USB 2.0 chapters 7–9. Runtime qualification is NOT_RUN. S
 ## Downstream USB ports
 
 See [transaction translator wiring and completion handling](downstream.md).
+
+## Alternate settings
+
+See [interface selection](interfaces.md) for GET_INTERFACE, SET_INTERFACE and descriptor-based endpoint routing.

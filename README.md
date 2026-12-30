@@ -87,3 +87,7 @@ See [transaction translator wiring and completion handling](spec/downstream.md).
 ## Streaming USB translator
 
 [ISO fragment forwarding, late errors and downstream frame markers](spec/downstream.md#streaming-iso-out) are available on attached ports.
+
+## Alternate settings
+
+See [interface selection](spec/interfaces.md) for GET_INTERFACE, SET_INTERFACE and descriptor-based endpoint routing.

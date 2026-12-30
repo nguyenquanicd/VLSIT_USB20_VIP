@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 
+usb20_service_types::interface_map interfaces[bit [6:0]];
+function automatic bit register_configuration(input bit [6:0] addr,input logic [31:0] bytes[$]);
+  usb20_service_types::interface_map m;
+  if(interfaces.exists(addr)) m=interfaces[addr]; else m=new();
+  if(!m.install(bytes)) return 0;
+  interfaces[addr]=m;
+  return 1;
+endfunction
+
 // DATA toggle and pending PING state belong to the addressed pipe.
 typedef bit [11:0] bulk_key_t;
 bit bulk_toggle[bulk_key_t],bulk_ping[bulk_key_t];
@@ -14,7 +23,7 @@ function automatic void reset_bulk_device(input bit [6:0] addr);
   end
 endfunction
 function automatic void reset_bulk();
-  bulk_toggle.delete(); bulk_ping.delete();
+  bulk_toggle.delete(); bulk_ping.delete(); interfaces.delete();
 endfunction
 always @(negedge rst_n) reset_bulk();
 
@@ -253,7 +262,18 @@ task automatic control_request(input int unsigned addr,input bit [63:0] setup_by
   else begin host_transaction(9,addr,0,1,payload,pid); ok=pid==11 && payload.size()==0; end
   if(ok && setup_bytes[15:0]==16'h0102 && setup_bytes[31:16]==0)
     reset_bulk_endpoint(addr,setup_bytes[35:32],setup_bytes[39]);
-  if(ok && setup_bytes[15:0]==16'h0900) reset_bulk_device(addr);
+  if(ok && setup_bytes[15:0]==16'h0900) begin
+    reset_bulk_device(addr);
+    if(interfaces.exists(addr)) interfaces[addr].configure(setup_bytes[23:16]);
+  end
+  if(ok && setup_bytes[15:0]==16'h0b01 && interfaces.exists(addr)) begin
+    bit [31:0] changed;
+    changed=interfaces[addr].switch_to(setup_bytes[39:32],setup_bytes[23:16]);
+    for(int i=1;i<16;i++) begin
+      if(changed[i]) reset_bulk_endpoint(addr,i,0);
+      if(changed[16+i]) reset_bulk_endpoint(addr,i,1);
+    end
+  end
 endtask
 
 
@@ -282,6 +302,7 @@ task automatic enumerate_device(input bit [6:0] new_addr, input int unsigned rec
   int mps,n;
   success=0; device_desc.delete(); config_desc.delete();
   if(!new_addr) return;
+  interfaces.delete(new_addr);
   control_request(0,64'h0008_0000_0100_0680,8,bufq,ok);
   if(!ok || bufq.size()!=8 || bufq[1]!=1) return;
   mps=bufq[7]; if(!(mps inside {8,16,32,64})) return;
@@ -294,7 +315,7 @@ task automatic enumerate_device(input bit [6:0] new_addr, input int unsigned rec
   if(!ok || bufq.size()!=9 || bufq[1]!=2) return;
   n=bufq[2]+256*bufq[3]; if(n<9 || !bufq[5]) return;
   control_request(new_addr,{n[15:0],48'h0000_0200_0680},mps,config_desc,ok);
-  if(!ok || config_desc.size()!=n) return;
+  if(!ok || config_desc.size()!=n || !register_configuration(new_addr,config_desc)) return;
   control_request(new_addr,{32'b0,8'b0,config_desc[5][7:0],16'h0900},mps,bufq,success);
 endtask
 
@@ -586,6 +607,7 @@ task automatic bulk_transfer(input bit rd,input bit [6:0] addr,input bit [3:0] e
   toggle=bulk_toggle.exists(key)?bulk_toggle[key]:0;
   probe=high_speed && !rd && bulk_ping.exists(key) && bulk_ping[key];
   next_toggle=toggle; history.delete(); completed=0; packets=0; status=1;
+  if(interfaces.exists(addr) && !interfaces[addr].active.bulk[{rd,ep}]) return;
   if(!ep || (high_speed?mps!=512:!(mps inside {8,16,32,64})) || (rd && append_zlp)) return;
   if(rd) data.delete();
   else foreach(data[i]) if($isunknown(data[i][7:0]) || data[i][31:8]!==0) return;
@@ -694,4 +716,27 @@ task automatic emit_iso_stream(input usb20_service_types::iso_pipe pipe);
   if(pipe.failed) crc[0]=!crc[0];
   for(int j=0;j<16;j++) emit_bit(!crc[j]);
   finish_packet(0);
+endtask
+
+task automatic select_interface(input bit [6:0] addr,input byte unsigned number,setting,
+    input int unsigned mps,output int unsigned status);
+  bit ok;
+  logic [31:0] data[$];
+  status=1;
+  if(!addr || !(mps inside {8,16,32,64}) || !interfaces.exists(addr)) return;
+  if(!interfaces[addr].supports(number,setting)) return;
+  control_request(addr,{24'b0,number,8'b0,setting,16'h0b01},mps,data,ok);
+  status=ok?0:2;
+endtask
+
+task automatic get_interface(input bit [6:0] addr,input byte unsigned number,
+    input int unsigned mps,output byte unsigned setting,output int unsigned status);
+  bit ok;
+  logic [31:0] data[$];
+  status=1; setting=0;
+  if(!addr || !(mps inside {8,16,32,64})) return;
+  control_request(addr,{16'd1,8'b0,number,32'h0000_0a81},mps,data,ok);
+  status=2;
+  if(!ok || data.size()!=1 || $isunknown(data[0]) || data[0]>255) return;
+  setting=data[0]; status=0;
 endtask

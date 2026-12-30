@@ -20,6 +20,81 @@ typedef struct {
   logic [31:0] bytes[$];
   int unsigned response,missed;
 } periodic_ep;
+  // Bits 31:16 represent IN, bits 15:0 represent OUT.
+  class interface_map;
+    typedef struct packed {bit [31:0] used,iso,bulk;} endpoints_t;
+    endpoints_t profiles[bit [23:0]],active;
+    byte unsigned selected[byte unsigned],current;
+    bit loaded[byte unsigned];
+
+    function bit install(input logic [31:0] d[$]);
+      endpoints_t candidate[bit [23:0]];
+      int owner[int];
+      int pos,len,remaining,lane,num,alt,cfg;
+      bit [23:0] key;
+      if(d.size()<9 || d[0]!=9 || d[1]!=2 || d.size()!=d[2]+256*d[3] || !d[5]) return 0;
+      foreach(d[i]) if($isunknown(d[i]) || d[i]>255) return 0;
+      cfg=d[5];
+      if(current==cfg) return 0;
+      remaining=0; num=-1; pos=9;
+      while(pos<d.size()) begin
+        len=d[pos];
+        if(len<2 || pos+len>d.size()) return 0;
+        case(d[pos+1])
+          2: return 0;
+          4: begin
+            if(len<9 || remaining) return 0;
+            num=d[pos+2]; alt=d[pos+3]; remaining=d[pos+4];
+            key={cfg[7:0],num[7:0],alt[7:0]};
+            if(num>=d[4] || candidate.exists(key)) return 0;
+            candidate[key]='0;
+          end
+          5: begin
+            if(len<7 || num<0 || !remaining || d[pos+2][6:4] ||
+               !d[pos+2][3:0] || !d[pos+3][1:0]) return 0;
+            lane={d[pos+2][7],d[pos+2][3:0]};
+            if(candidate[key].used[lane] || (owner.exists(lane) && owner[lane]!=num)) return 0;
+            owner[lane]=num; candidate[key].used[lane]=1;
+            candidate[key].iso[lane]=d[pos+3][1:0]==1;
+            candidate[key].bulk[lane]=d[pos+3][1:0]==2;
+            remaining--;
+          end
+          default: begin end
+        endcase
+        pos+=len;
+      end
+      if(remaining) return 0;
+      for(int i=0;i<d[4];i++)
+        if(!candidate.exists({cfg[7:0],i[7:0],8'b0})) return 0;
+      foreach(profiles[k]) if(k[23:16]==cfg) profiles.delete(k);
+      foreach(candidate[k]) profiles[k]=candidate[k];
+      loaded[cfg]=1;
+      return 1;
+    endfunction
+
+    function void configure(byte unsigned value);
+      selected.delete(); current=value; active='0;
+      foreach(profiles[k]) if(k[23:16]==value && !k[7:0]) begin
+        selected[k[15:8]]=0;
+        active|=profiles[k];
+      end
+    endfunction
+    function bit supports(byte unsigned num,alt);
+      return profiles.exists({current,num,alt});
+    endfunction
+    function bit [31:0] switch_to(byte unsigned num,alt);
+      endpoints_t prior,next_set;
+      if(!supports(num,alt)) return 0;
+      prior=profiles[{current,num,selected[num]}];
+      next_set=profiles[{current,num,alt}];
+      selected[num]=alt;
+      active=(active & ~prior) | next_set;
+      return prior.used | next_set.used;
+    endfunction
+    function bit enabled(bit rd,bit [3:0] ep);
+      return !ep || !loaded.num() || active.used[{rd,ep}];
+    endfunction
+  endclass
 endpackage
 
 interface usb20_if(input logic clk, rst_n);

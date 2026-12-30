@@ -81,11 +81,37 @@ interface usb20_responder_if  (
     if(!ep || ep>15 || !out_queue[ep].size()) return 0;
     result=out_queue[ep].pop_front(); return 1;
   endfunction
+  usb20_service_types::interface_map interfaces=new();
+  int pending_interface=-1;
+  byte unsigned pending_alt;
+  function automatic bit add_configuration(input byte unsigned idx,input logic [31:0] bytes[$]);
+    packet desc;
+    if(configuration || descriptors.exists({8'h02,idx}) || bytes.size()<9 ||
+       interfaces.loaded.exists(bytes[5])) return 0;
+    if(!interfaces.install(bytes)) return 0;
+    desc=new(); desc.data=bytes; desc.count=bytes.size();
+    descriptors[{8'h02,idx}]=desc;
+    return 1;
+  endfunction
+  function automatic void update_types();
+    if(interfaces.loaded.num()) {iso_in,iso_out}=interfaces.active.iso;
+  endfunction
   function automatic void apply_status();
     if(pending_address>=0) begin device_address=pending_address; pending_address=-1; end
     if(pending_configuration>=0) begin
       configuration=pending_configuration; pending_configuration=-1;
+      interfaces.configure(configuration);
+      update_types();
       halt_in=0; halt_out=0; in_toggle[15:1]=0; out_toggle[15:1]=0;
+    end
+    if(pending_interface>=0) begin
+      bit [31:0] changed;
+      changed=interfaces.switch_to(pending_interface,pending_alt);
+      pending_interface=-1;
+      update_types();
+      in_toggle &= ~changed[31:16]; halt_in &= ~changed[31:16];
+      out_toggle &= ~changed[15:0]; halt_out &= ~changed[15:0];
+      for(int i=1;i<16;i++) if(changed[16+i]) in_queue[i].delete();
     end
     if(pending_halt>=0) begin
       if(pending_direction) begin
@@ -305,6 +331,7 @@ interface usb20_responder_if  (
     frame_seen=0; translating.delete();
     foreach(port_work[i]) while(port_work[i].try_get(stale)) begin end
     control_out.delete(); class_pending=-1; translated.delete(); partial_iso.delete();
+    pending_interface=-1; interfaces.configure(0); update_types();
     pending_configuration=-1; pending_halt=-1; halt_in=0; halt_out=0;
     hid_idle.delete(); hid_protocol.delete(); line_state.delete();
     link.idle(); device_address=0; pending_address=-1; configuration=0; in_toggle=0; out_toggle=0; control.delete(); stalled=0;
@@ -328,7 +355,7 @@ interface usb20_responder_if  (
     end
     if(payload[0][6:0]!=device_address) return;
     if(pid==4 && high_speed) begin
-      if(iso_out[ep]) return;
+      if(!interfaces.enabled(0,ep) || iso_out[ep]) return;
       q=new(); q.id=ep; q.meta=pid; q.write=0;
       q.code=(stalled[ep] || halt_out[ep])?14:((ping_busy[ep] || full_out(ep))?10:2);
       notify_request(q);
@@ -340,6 +367,7 @@ interface usb20_responder_if  (
     if(pid==9) begin
       int n;
       notify_request(q);
+      if(!interfaces.enabled(1,ep)) return;
       if(stalled[ep] || halt_in[ep]) begin send_packet(14,{}); return; end
       if(ep==0) begin
         payload.delete(); n=control.size()<max_packet?control.size():max_packet;
@@ -371,6 +399,7 @@ interface usb20_responder_if  (
     end else begin
       link.capture_frame(payload,info,rc);
       if(rc || !info.size() || !(info[0] inside {3,11})) return;
+      if(!interfaces.enabled(0,ep)) return;
       if(ep!=0 && iso_out[ep] && pid==1) begin
         q.data=payload; notify_request(q); return;
       end
@@ -378,6 +407,7 @@ interface usb20_responder_if  (
         if(ep || payload.size()!=8 || info[0]!=3) return;
         in_toggle[0]=1; out_toggle[0]=1; stalled[0]=0; control.delete(); pending_address=-1;
         class_pending=-1; control_out.delete(); pending_configuration=-1; pending_halt=-1;
+        pending_interface=-1;
         if(payload[0][6:5]==1) class_setup(payload);
         else if(payload[0][6:5]!=0) stalled[0]=1;
         else case(payload[1])
@@ -390,12 +420,29 @@ interface usb20_responder_if  (
             end else stalled[0]=1;
           end
           8: control.push_back(configuration);
-          9: pending_configuration=payload[2];
+          9: begin
+            if(payload[0] || payload[3] || payload[4] || payload[5] || payload[6] || payload[7] ||
+               (interfaces.loaded.num() && payload[2] && !interfaces.loaded.exists(payload[2])))
+              stalled[0]=1;
+            else pending_configuration=payload[2];
+          end
+          10: begin
+            if(payload[0]!=8'h81 || payload[2] || payload[3] || payload[5] ||
+               payload[6]!=1 || payload[7] || !interfaces.selected.exists(payload[4]))
+              stalled[0]=1;
+            else control.push_back(interfaces.selected[payload[4]]);
+          end
+          11: begin
+            if(payload[0]!=1 || payload[3] || payload[5] || payload[6] || payload[7] ||
+               !interfaces.supports(payload[4],payload[2])) stalled[0]=1;
+            else begin pending_interface=payload[4]; pending_alt=payload[2]; end
+          end
           1,3: begin
             int endpoint;
             endpoint=payload[4][3:0];
             if(payload[0]!=2 || payload[2]!=0 || payload[3]!=0 || !endpoint ||
                payload[4][6:4] || payload[5] || payload[6] || payload[7] ||
+               !interfaces.enabled(payload[4][7],endpoint) ||
                (payload[4][7]?iso_in[endpoint]:iso_out[endpoint])) stalled[0]=1;
             else begin
               pending_halt=endpoint; pending_direction=payload[4][7];
@@ -406,7 +453,8 @@ interface usb20_responder_if  (
             int endpoint;
             bit halted;
             endpoint=payload[4][3:0]; halted=0;
-            if(payload[0]==8'h82)
+            if(payload[0]==8'h82 && !interfaces.enabled(payload[4][7],endpoint)) stalled[0]=1;
+            else if(payload[0]==8'h82)
               halted=stalled[endpoint] || (payload[4][7]?halt_in[endpoint]:halt_out[endpoint]);
             control.push_back(halted); control.push_back(0);
           end

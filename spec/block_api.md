@@ -59,3 +59,7 @@ See the [peer and monitor API](peer_modes.md). Runtime qualification is deferred
 ## Downstream USB ports
 
 See [transaction translator wiring and completion handling](downstream.md).
+
+## Alternate settings
+
+See [interface selection](interfaces.md) for GET_INTERFACE, SET_INTERFACE and descriptor-based endpoint routing.
