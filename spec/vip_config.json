@@ -40,5 +40,22 @@
   "peer_features": "HID and CDC control responses plus high-speed hub translation",
   "peer_constraints": "Supply the downstream outcome for each route. This packet interface does not instantiate a physical downstream USB bus.",
   "decoder": "USB FS and HS packet boundaries",
-  "decoder_config": "Set monitor_hs to the active speed. Supply one sample per bit at the link bit clock."
+  "decoder_config": "Set monitor_hs to the active speed. Supply one sample per bit at the link bit clock.",
+  "stimulus_classes": [
+    "usb20_block_seq",
+    "usb20_token_seq",
+    "usb20_sof_seq",
+    "usb20_handshake_seq",
+    "usb20_data_seq",
+    "usb20_zlp_seq",
+    "usb20_capture_seq",
+    "usb20_error_seq"
+  ],
+  "observed_coverpoints": [
+    "pid",
+    "high_speed",
+    "driven",
+    "endpoint"
+  ],
+  "injection": "UNKNOWN_DP"
 }

@@ -22,7 +22,13 @@ class usb20_driver extends uvm_driver #(usb20_item);
           do cfg.vif.tick(); while(cfg.vif.rst_n!==1);
           fork
             begin
-              if(req.capture)
+              if(req.inj!=usb20_item::NO_FAULT) begin
+                cfg.vif.idle();
+                req.exp_chk_id=usb20_chk_pkg::CHECK_ID;
+                cfg.vif.oe=1; cfg.vif.dp_out='x;
+                cfg.vif.tick();
+                cfg.vif.idle();
+              end else if(req.capture)
                 cfg.vif.capture_frame(req.words,req.responses,req.status);
               else if(req.extended_mode)
                 cfg.vif.transfer_block(req.opt_pid, req.opt_addr, req.opt_ep, req.opt_frame_number, req.opt_reset_bits,

@@ -62,3 +62,8 @@ See the [peer and monitor API](spec/peer_modes.md). Runtime qualification is def
 ## USB FS and HS packet boundaries
 
 See the [decoded transfer API](spec/monitor.md). Clone any published transaction before retaining or modifying it. Runtime qualification is deferred.
+
+
+## Constrained stimulus and functional coverage
+
+See [sequence classes and monitor coverage](spec/stimulus.md). Runtime qualification remains deferred.
