@@ -15,3 +15,8 @@ Full-speed endpoint responder with SETUP decoding, descriptor reads, deferred ad
 ## Unreleased extended profile
 
 HS packet timing, chirp detection, device enumeration and periodic endpoint scheduler. See [integration notes](spec/extensions.md).
+
+
+## HS SPLIT tokens, control and bulk phases, HID and CDC helpers
+
+See the [profile API and configuration](spec/profiles.md). Runtime qualification is deferred.

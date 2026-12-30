@@ -28,9 +28,14 @@ Set transaction.capture to 1. It takes priority over extended_mode. Start in J i
 
 Full-speed endpoints, descriptor and control transfers, SOF scheduling and chirp stimulus. Use host_packet with PID 5 and an externally scheduled frame number. host_transaction handles one IN, OUT or SETUP transaction. control_request packs setup bytes in wire order starting at the low byte. Issue GET_DESCRIPTOR, SET_ADDRESS and SET_CONFIGURATION through this API. Bound response time externally.
 
-Direct-link digital FS/HS. Set deadlines and transaction cost in the harness. No hub split transactions, device class drivers or electrical compliance measurements. See [responder usage](responder.md).
+Device descriptors and microframe placement remain topology-specific. Isochronous and interrupt splits require raw scheduling. Trace measurements require external waveforms and do not certify electrical compliance. See [responder usage](responder.md).
 
 
 ## Extended profile
 
 [HS packet timing, chirp detection, device enumeration and periodic endpoint scheduler](extensions.md). The extended profile documents optional modes beyond the baseline above. Verification is deferred.
+
+
+## HS SPLIT tokens, control and bulk phases, HID and CDC helpers
+
+See the [profile API and configuration](profiles.md). Runtime qualification is deferred.

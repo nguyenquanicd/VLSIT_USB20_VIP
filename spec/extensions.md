@@ -6,7 +6,7 @@ Use high_speed on both peers with one reference cycle per bit. detect_chirps rec
 
 ## Integration limits
 
-Direct-link digital FS/HS. Set deadlines and transaction cost in the harness. No hub split transactions, device class drivers or electrical compliance measurements.
+Device descriptors and microframe placement remain topology-specific. Isochronous and interrupt splits require raw scheduling. Trace measurements require external waveforms and do not certify electrical compliance.
 
 Use the updated sim/usb20_vip.f from the repository root with UVM compiled first. Additional standalone interfaces and modules require explicit instantiation. The default UVM agent does not automatically enable them. Run standalone tasks only while their pins have no other active driver. Provide external reset and timeout handling.
 
@@ -19,3 +19,8 @@ Use the updated sim/usb20_vip.f from the repository root with UVM compiled first
 ## Reference and evidence
 
 Design reference — USB 2.0 chapters 7–9. Development source only. Simulation, conformance, coverage, mutation and independent RTL qualification are NOT_RUN. Never substitute these stimulus utilities for a separately sourced RTL DUT.
+
+
+## HS SPLIT tokens, control and bulk phases, HID and CDC helpers
+
+See the [profile API and configuration](profiles.md). Runtime qualification is deferred.

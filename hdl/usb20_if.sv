@@ -40,7 +40,7 @@ interface usb20_if(input logic clk, rst_n);
     bit [7:0] pid_byte;
     bit mix;
     result='0;
-    if(!(pid inside {4'h2,4'ha,4'he,4'h1,4'h9,4'hd})) $fatal(1,"Unsupported PID");
+    if(!(pid inside {4'h2,4'ha,4'he,4'h1,4'h9,4'hd,4'h6})) $fatal(1,"Unsupported PID");
     token={ep,addr}; pid_byte={~pid,pid}; crc=31;
     oe=1; dp_out=1; dm_out=0; ones=0;
     repeat(high_speed?31:7) emit_bit(0); emit_bit(1);

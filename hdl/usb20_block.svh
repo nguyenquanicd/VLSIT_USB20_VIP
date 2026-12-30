@@ -19,7 +19,7 @@ task automatic transfer_block(
     oe=0; return;
   end
   if(pid>15 || addr>127 || ep>15 || frame_number>2047) begin status=1; return; end
-  if(pid inside {1,9,13,2,10,14}) begin transfer(pid[3:0],addr[6:0],ep[3:0],tmp); return; end
+  if(pid inside {1,9,13,2,10,14,6}) begin transfer(pid[3:0],addr[6:0],ep[3:0],tmp); return; end
   if(!(pid inside {3,11,7,15,5}) || words.size()>(high_speed?1024:1023)) begin status=1; return; end
   oe=1; dp_out=1; dm_out=0; ones=0;
   repeat(high_speed?31:7) emit_bit(0); emit_bit(1);
@@ -44,8 +44,23 @@ task automatic transfer_block(
   end
 endtask
 
+function automatic int unsigned transaction_cost(int unsigned octets);
+  return (high_speed?320:144)+((octets*8+32)*7+5)/6;
+endfunction
+int unsigned capture_timeout=0;
+task automatic capture_frame(output logic [31:0] words[$],responses[$],output int unsigned status);
+  bit done;
+  fork begin
+    fork
+      begin receive_packet(words,responses,status); done=1; end
+      repeat(capture_timeout?capture_timeout:transaction_cost(1024)+512) tick();
+    join_any
+    disable fork;
+  end join
+  if(!done) begin status=3; words.delete(); responses.delete(); oe=0; end
+endtask
 // Capture from resolved bus inputs. The UVM driver supplies the watchdog.
-task automatic capture_frame(
+task automatic receive_packet(
     output logic [31:0] words[$],
     output logic [31:0] responses[$],
     output int unsigned status);
@@ -110,6 +125,15 @@ task automatic capture_frame(
   if(b[7:4]!==~b[3:0]) status=2;
   responses.push_back(b[3:0]);
   case(b[1:0])
+    0: begin
+      if(!high_speed || b!=8'h78 || n!=40) begin status=2; return; end
+      crc=31; words.push_back(0);
+      for(int j=0;j<19;j++) begin
+        words[0][j]=stream[16+j];
+        mix=crc[0]^stream[16+j]; crc>>=1; if(mix) crc^=16'h14;
+      end
+      for(int j=0;j<5;j++) if(stream[35+j]!==!crc[j]) status=2;
+    end
     3: begin
       if(n<32 || n>(high_speed?8224:8216)) begin status=2; return; end
       crc='1;
@@ -250,7 +274,9 @@ task automatic run_periodic(inout periodic_ep schedule[$],input int unsigned fra
         foreach(schedule[j]) begin
           if(!schedule[j].period) continue;
           if(frame%schedule[j].period!=schedule[j].phase) continue;
-          if(ticks+schedule[j].cost_ticks>ticks_per_slot) begin schedule[j].missed++; continue; end
+          if(ticks+(schedule[j].cost_ticks?schedule[j].cost_ticks:
+                transaction_cost(schedule[j].read_dir?(high_speed?1024:1023):schedule[j].bytes.size()))
+                >ticks_per_slot) begin schedule[j].missed++; continue; end
           if(schedule[j].iso) begin
             host_packet(schedule[j].read_dir?9:1,schedule[j].addr,schedule[j].ep,0,{});
             if(schedule[j].read_dir) begin
@@ -290,4 +316,53 @@ task automatic host_negotiate(input int unsigned min_k,timeout_ticks,chirp_ticks
       low_k=0;
     end
   end
+endtask
+
+
+task automatic split_token(input bit[6:0] hub,port_no,input bit complete,s,e,input bit[1:0] et);
+  bit [18:0] bits;
+  bit [7:0] pid;
+  bit [4:0] crc;
+  bit mix;
+  if(!high_speed || !hub || !port_no) $fatal(1,"Invalid HS split route");
+  bits={et,e,s,port_no,complete,hub}; pid=8'h78; crc=31;
+  oe=1; dp_out=1; dm_out=0; ones=0;
+  repeat(31) emit_bit(0); emit_bit(1);
+  for(int i=0;i<8;i++) emit_bit(pid[i]);
+  for(int i=0;i<19;i++) begin
+    mix=crc[0]^bits[i]; crc>>=1; if(mix) crc^=5'h14;
+    emit_bit(bits[i]);
+  end
+  for(int i=0;i<5;i++) emit_bit(!crc[i]);
+  finish_packet(0); repeat(2) tick();
+endtask
+// One scheduled control/bulk split phase. Return NYET to the scheduler.
+task automatic split_phase(input bit[6:0] hub,port_no,addr,input bit[3:0] ep,token,
+    input bit complete,bulk,slow,toggle,inout logic[31:0] payload[$],output int unsigned pid);
+  logic [31:0] info[$],received[$];
+  int unsigned rc;
+  pid=0;
+  if(!(token inside {1,9,13}) || (bulk && (slow || token==13))) return;
+  split_token(hub,port_no,complete,slow,0,bulk?2:0);
+  host_packet(token,addr,ep,0,{});
+  if(!complete && token!=9) host_packet(toggle?11:3,0,0,0,payload);
+  capture_frame(received,info,rc);
+  if(rc || !info.size()) return;
+  pid=info[0];
+  if(complete && token==9 && pid==(toggle?11:3)) payload=received;
+endtask
+task automatic class_request(input int unsigned addr,mps,input bit[15:0] iface,value,length,
+    input byte unsigned request,input bit rd,inout logic[31:0] data[$],output bit ok);
+  control_request(addr,{length,iface,value,request,rd?8'ha1:8'h21},mps,data,ok);
+endtask
+task automatic hid_get_report(input int unsigned addr,mps,input bit[15:0] iface,length,
+    input byte unsigned kind,id,output logic[31:0] data[$],output bit ok);
+  class_request(addr,mps,iface,{kind,id},length,1,1,data,ok);
+endtask
+task automatic cdc_line_coding(input int unsigned addr,mps,input bit[15:0] iface,
+    input int unsigned baud,input byte unsigned stops,parity,width,output bit ok);
+  logic [31:0] data[$];
+  for(int i=0;i<4;i++) data.push_back(baud[8*i+:8]);
+  data.push_back(stops); data.push_back(parity); data.push_back(width);
+  class_request(addr,mps,iface,0,7,'h20,0,data,ok);
 endtask

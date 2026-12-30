@@ -22,7 +22,7 @@ Populate descriptors[(type<<8)|index] and in_queue[endpoint] with byte packets. 
 
 ## Limits
 
-Direct-link digital FS/HS. Set deadlines and transaction cost in the harness. No hub split transactions, device class drivers or electrical compliance measurements. See [extension API](extensions.md) for details. No qualification results.
+Device descriptors and microframe placement remain topology-specific. Isochronous and interrupt splits require raw scheduling. Trace measurements require external waveforms and do not certify electrical compliance. See [extension API](extensions.md) for details. No qualification results.
 
 ## Companion API
 
@@ -34,3 +34,8 @@ Use standalone interface tasks only with the corresponding driver quiescent, res
 ## Extended profile
 
 [HS packet timing, chirp detection, device enumeration and periodic endpoint scheduler](extensions.md). The extended profile documents optional modes beyond the baseline above. Verification is deferred.
+
+
+## HS SPLIT tokens, control and bulk phases, HID and CDC helpers
+
+See the [profile API and configuration](profiles.md). Runtime qualification is deferred.
