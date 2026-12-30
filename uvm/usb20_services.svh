@@ -702,3 +702,163 @@ class usb20_ping_seq extends usb20_host_transaction_seq;
     end
   endtask
 endclass
+
+class usb20_bulk_transfer_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_bulk_transfer_cmd)
+  bit p_rd; // input
+  bit [6:0] p_addr; // input
+  bit [3:0] p_ep; // input
+  int unsigned p_mps; // input
+  int unsigned p_requested; // input
+  bit p_append_zlp; // input
+  int unsigned p_retries; // input
+  int unsigned p_backoff_ticks; // input
+  logic [31:0] p_data[$]; // inout
+  int unsigned p_completed; // output
+  int unsigned p_packets; // output
+  int unsigned p_status; // output
+  bit p_next_toggle; // output
+  logic [31:0] p_history[$]; // output
+  function new(string name="usb20_bulk_transfer_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_bulk_transfer_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_rd=src.p_rd;
+    p_addr=src.p_addr;
+    p_ep=src.p_ep;
+    p_mps=src.p_mps;
+    p_requested=src.p_requested;
+    p_append_zlp=src.p_append_zlp;
+    p_retries=src.p_retries;
+    p_backoff_ticks=src.p_backoff_ticks;
+    p_data=src.p_data;
+    p_completed=src.p_completed;
+    p_packets=src.p_packets;
+    p_status=src.p_status;
+    p_next_toggle=src.p_next_toggle;
+    p_history=src.p_history;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_bulk_transfer_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_rd!==other.p_rd) return 0;
+    if(p_addr!==other.p_addr) return 0;
+    if(p_ep!==other.p_ep) return 0;
+    if(p_mps!==other.p_mps) return 0;
+    if(p_requested!==other.p_requested) return 0;
+    if(p_append_zlp!==other.p_append_zlp) return 0;
+    if(p_retries!==other.p_retries) return 0;
+    if(p_backoff_ticks!==other.p_backoff_ticks) return 0;
+    if(p_data!==other.p_data) return 0;
+    if(p_completed!==other.p_completed) return 0;
+    if(p_packets!==other.p_packets) return 0;
+    if(p_status!==other.p_status) return 0;
+    if(p_next_toggle!==other.p_next_toggle) return 0;
+    if(p_history!==other.p_history) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    p_history.delete(); p_completed=0; p_packets=0; p_status=4;
+    bus.bulk_transfer(p_rd,
+      p_addr,
+      p_ep,
+      p_mps,
+      p_requested,
+      p_append_zlp,
+      p_retries,
+      p_backoff_ticks,
+      p_data,
+      p_completed,
+      p_packets,
+      p_status,
+      p_next_toggle,
+      p_history);
+    status=p_status;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_bulk_transfer_cmd) usb20_bulk_transfer_seq;
+
+class usb20_endpoint_halt_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_endpoint_halt_cmd)
+  bit [6:0] p_addr; // input
+  bit [3:0] p_ep; // input
+  bit p_rd; // input
+  bit p_set_halt; // input
+  bit p_ok; // output
+  function new(string name="usb20_endpoint_halt_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_endpoint_halt_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_addr=src.p_addr;
+    p_ep=src.p_ep;
+    p_rd=src.p_rd;
+    p_set_halt=src.p_set_halt;
+    p_ok=src.p_ok;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_endpoint_halt_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_addr!==other.p_addr) return 0;
+    if(p_ep!==other.p_ep) return 0;
+    if(p_rd!==other.p_rd) return 0;
+    if(p_set_halt!==other.p_set_halt) return 0;
+    if(p_ok!==other.p_ok) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.endpoint_halt(p_addr,
+      p_ep,
+      p_rd,
+      p_set_halt,
+      p_ok);
+    if(!p_ok) status=2;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_endpoint_halt_cmd) usb20_endpoint_halt_seq;
+
+class usb20_endpoint_status_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_endpoint_status_cmd)
+  bit [6:0] p_addr; // input
+  bit [3:0] p_ep; // input
+  bit p_rd; // input
+  bit p_halted; // output
+  bit p_ok; // output
+  function new(string name="usb20_endpoint_status_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_endpoint_status_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_addr=src.p_addr;
+    p_ep=src.p_ep;
+    p_rd=src.p_rd;
+    p_halted=src.p_halted;
+    p_ok=src.p_ok;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_endpoint_status_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_addr!==other.p_addr) return 0;
+    if(p_ep!==other.p_ep) return 0;
+    if(p_rd!==other.p_rd) return 0;
+    if(p_halted!==other.p_halted) return 0;
+    if(p_ok!==other.p_ok) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.endpoint_status(p_addr,
+      p_ep,
+      p_rd,
+      p_halted,
+      p_ok);
+    if(!p_ok) status=2;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_endpoint_status_cmd) usb20_endpoint_status_seq;

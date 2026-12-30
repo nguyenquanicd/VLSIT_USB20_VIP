@@ -64,3 +64,8 @@ Runtime qualification remains deferred.
 Use peer.post with packet.id set to endpoint 1 through 15. The UVM wrapper now enqueues a copy in in_queue[id], the queue actually consumed on IN. Pre-segment transfers into endpoint-sized payloads. Endpoint zero uses the control engine. In direct mode continue to use bus.in_queue[ep].
 
 See [response policy and reset behavior](spec/responder.md).
+
+
+## Bulk transfers
+
+See [host retries, endpoint queues and passive observation](spec/bulk.md).

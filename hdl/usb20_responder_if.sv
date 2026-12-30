@@ -52,6 +52,51 @@ interface usb20_responder_if  (
   int pending_address;
   bit [15:0] in_toggle,out_toggle,stalled;
   bit [15:0] iso_in=0,iso_out=0;
+  bit [15:0] halt_in,halt_out;
+  int pending_configuration,pending_halt;
+  bit pending_direction,pending_set;
+  // Zero capacity selects the original observation-only OUT sink.
+  int unsigned out_capacity[16];
+  packet out_queue[16][$];
+  function automatic bit post_bulk_in(input int unsigned ep,mps,
+      input logic [31:0] bytes[$],input bit append_zlp=0);
+    packet part;
+    if(!ep || ep>15 || iso_in[ep] || (high_speed?mps!=512:!(mps inside {8,16,32,64}))) return 0;
+    foreach(bytes[i]) if($isunknown(bytes[i]) || bytes[i]>255) return 0;
+    foreach(bytes[i]) begin
+      if(i%mps==0) begin part=new(); part.id=ep; end
+      part.data.push_back(bytes[i]); part.count++;
+      if(part.count==mps || i+1==bytes.size()) in_queue[ep].push_back(part);
+    end
+    if(!bytes.size() || (append_zlp && bytes.size()%mps==0)) begin
+      part=new(); part.id=ep; in_queue[ep].push_back(part);
+    end
+    return 1;
+  endfunction
+  function automatic bit full_out(input int unsigned ep);
+    return out_capacity[ep]!=0 && out_queue[ep].size()>=out_capacity[ep];
+  endfunction
+  function automatic bit take_out(input int unsigned ep,output packet result);
+    if(!ep || ep>15 || !out_queue[ep].size()) return 0;
+    result=out_queue[ep].pop_front(); return 1;
+  endfunction
+  function automatic void apply_status();
+    if(pending_address>=0) begin device_address=pending_address; pending_address=-1; end
+    if(pending_configuration>=0) begin
+      configuration=pending_configuration; pending_configuration=-1;
+      halt_in=0; halt_out=0; in_toggle[15:1]=0; out_toggle[15:1]=0;
+    end
+    if(pending_halt>=0) begin
+      if(pending_direction) begin
+        halt_in[pending_halt]=pending_set;
+        if(!pending_set) in_toggle[pending_halt]=0;
+      end else begin
+        halt_out[pending_halt]=pending_set;
+        if(!pending_set) out_toggle[pending_halt]=0;
+      end
+      pending_halt=-1;
+    end
+  endfunction
   int unsigned host_ack_timeout=4096;
   task automatic send_packet(input int pid,input logic [31:0] bytes[$]);
     logic [31:0] unused[$],resp[$];
@@ -167,6 +212,7 @@ interface usb20_responder_if  (
   endtask
   task automatic idle();
     control_out.delete(); class_pending=-1; translated.delete(); partial_iso.delete();
+    pending_configuration=-1; pending_halt=-1; halt_in=0; halt_out=0;
     hid_idle.delete(); hid_protocol.delete(); line_state.delete();
     link.idle(); device_address=0; pending_address=-1; configuration=0; in_toggle=0; out_toggle=0; control.delete(); stalled=0;
   endtask
@@ -187,7 +233,7 @@ interface usb20_responder_if  (
     if(pid==4 && high_speed) begin
       if(iso_out[ep]) return;
       q=new(); q.id=ep; q.meta=pid; q.write=0;
-      q.code=stalled[ep]?14:(ping_busy[ep]?10:2);
+      q.code=(stalled[ep] || halt_out[ep])?14:((ping_busy[ep] || full_out(ep))?10:2);
       notify_request(q);
       send_packet(q.code,{});
       return;
@@ -197,7 +243,7 @@ interface usb20_responder_if  (
     if(pid==9) begin
       int n;
       notify_request(q);
-      if(stalled[ep]) begin send_packet(14,{}); return; end
+      if(stalled[ep] || halt_in[ep]) begin send_packet(14,{}); return; end
       if(ep==0) begin
         payload.delete(); n=control.size()<max_packet?control.size():max_packet;
         for(int i=0;i<n;i++) payload.push_back(control[i]);
@@ -222,7 +268,7 @@ interface usb20_responder_if  (
         in_toggle[ep]=!in_toggle[ep];
         if(ep==0) begin
           repeat(n) void'(control.pop_front());
-          if(pending_address>=0) begin device_address=pending_address; pending_address=-1; end
+          apply_status();
         end else void'(in_queue[ep].pop_front());
       end
     end else begin
@@ -234,7 +280,7 @@ interface usb20_responder_if  (
       if(pid==13) begin
         if(ep || payload.size()!=8 || info[0]!=3) return;
         in_toggle[0]=1; out_toggle[0]=1; stalled[0]=0; control.delete(); pending_address=-1;
-        class_pending=-1; control_out.delete();
+        class_pending=-1; control_out.delete(); pending_configuration=-1; pending_halt=-1;
         if(payload[0][6:5]==1) class_setup(payload);
         else if(payload[0][6:5]!=0) stalled[0]=1;
         else case(payload[1])
@@ -247,20 +293,46 @@ interface usb20_responder_if  (
             end else stalled[0]=1;
           end
           8: control.push_back(configuration);
-          9: configuration=payload[2];
-          0: begin control.push_back(0); control.push_back(0); end
+          9: pending_configuration=payload[2];
+          1,3: begin
+            int endpoint;
+            endpoint=payload[4][3:0];
+            if(payload[0]!=2 || payload[2]!=0 || payload[3]!=0 || !endpoint ||
+               payload[4][6:4] || payload[5] || payload[6] || payload[7] ||
+               (payload[4][7]?iso_in[endpoint]:iso_out[endpoint])) stalled[0]=1;
+            else begin
+              pending_halt=endpoint; pending_direction=payload[4][7];
+              pending_set=payload[1]==3;
+            end
+          end
+          0: begin
+            int endpoint;
+            bit halted;
+            endpoint=payload[4][3:0]; halted=0;
+            if(payload[0]==8'h82)
+              halted=stalled[endpoint] || (payload[4][7]?halt_in[endpoint]:halt_out[endpoint]);
+            control.push_back(halted); control.push_back(0);
+          end
           default: stalled[0]=1;
         endcase
       end else begin
-        if(stalled[ep]) begin send_packet(14,{}); return; end
+        if(stalled[ep] || halt_out[ep]) begin send_packet(14,{}); return; end
         if(info[0]!=(out_toggle[ep]?11:3)) begin send_packet(2,{}); return; end
+        if(ep && (ping_busy[ep] || full_out(ep))) begin send_packet(10,{}); return; end
         if(!ep && class_pending>=0) begin
           class_data(payload);
           if(stalled[0]) begin send_packet(14,{}); return; end
         end
         out_toggle[ep]=!out_toggle[ep];
       end
-      q.data=payload; notify_request(q); send_packet(2,{});
+      q.data=payload; q.count=payload.size();
+      if(ep && out_capacity[ep]) begin
+        packet stored;
+        stored=new q; out_queue[ep].push_back(stored);
+      end
+      q.code=(ep && high_speed && full_out(ep))?6:2;
+      if(ep && out_capacity[ep]) out_queue[ep][$].code=q.code;
+      notify_request(q); send_packet(q.code,{});
     end
   endtask
 
@@ -293,7 +365,7 @@ interface usb20_responder_if  (
   endtask
   function automatic void discard_queued();
     packet old;
-    foreach(in_queue[ep]) in_queue[ep].delete();
+    foreach(in_queue[ep]) begin in_queue[ep].delete(); out_queue[ep].delete(); end
     while(requests.try_get(old)) begin end
     while(replies.try_get(old)) begin end
 

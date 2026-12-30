@@ -72,3 +72,8 @@ See [sequence classes and monitor coverage](spec/stimulus.md). Runtime qualifica
 ## Sequenced operations
 
 See [multi-step UVM operations](spec/services.md) for command fields and an example.
+
+
+## Bulk transfers
+
+See [host retries, endpoint queues and passive observation](spec/bulk.md).

@@ -73,9 +73,14 @@
     "usb20_periodic_split_seq",
     "usb20_split_calendar_seq",
     "usb20_chain_seq",
-    "usb20_ping_seq"
+    "usb20_ping_seq",
+    "usb20_bulk_transfer_seq",
+    "usb20_endpoint_halt_seq",
+    "usb20_endpoint_status_seq"
   ],
   "monitor_extension": "High-speed PING and packet CRC",
   "responder_api": "post",
-  "responder_policy": "Endpoint-routed IN packets"
+  "responder_policy": "Endpoint-routed IN packets",
+  "bulk_in_mask": 0,
+  "bulk_out_mask": 0
 }

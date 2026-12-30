@@ -94,16 +94,147 @@ class usb20_transfer extends uvm_sequence_item;
   endfunction
 endclass
 
+class usb20_bulk_event extends uvm_sequence_item;
+  bit [6:0] address;
+  bit [3:0] endpoint,token,data_pid,response_pid;
+  bit accepted,duplicate,malformed;
+  logic [31:0] bytes[$];
+  time started,finished;
+  `uvm_object_utils_begin(usb20_bulk_event)
+    `uvm_field_int(address,UVM_DEFAULT)
+    `uvm_field_int(endpoint,UVM_DEFAULT)
+    `uvm_field_int(token,UVM_DEFAULT)
+    `uvm_field_int(data_pid,UVM_DEFAULT)
+    `uvm_field_int(response_pid,UVM_DEFAULT)
+    `uvm_field_int(accepted,UVM_DEFAULT)
+    `uvm_field_int(duplicate,UVM_DEFAULT)
+    `uvm_field_int(malformed,UVM_DEFAULT)
+    `uvm_field_queue_int(bytes,UVM_DEFAULT)
+    `uvm_field_int(started,UVM_DEFAULT | UVM_NOCOMPARE)
+    `uvm_field_int(finished,UVM_DEFAULT | UVM_NOCOMPARE)
+  `uvm_object_utils_end
+  function new(string name="usb20_bulk_event");
+    super.new(name);
+  endfunction
+endclass
+
 class usb20_monitor extends uvm_monitor;
   `uvm_component_utils(usb20_monitor)
   usb20_cfg cfg;
   uvm_analysis_port #(usb20_sample) samples;
   typedef usb20_transfer transfer_t;
   uvm_analysis_port #(transfer_t) transfers,internal_ap;
+  uvm_analysis_port #(usb20_bulk_event) bulk_events;
+  usb20_bulk_event transaction;
+  bit expected_toggle[bit [11:0]];
+  bit ignore_split;
+  longint unsigned token_cycle,cycle_count;
+  function void reset_pipe(bit [6:0] address,bit [3:0] endpoint,bit rd);
+    expected_toggle.delete({address,endpoint,rd});
+  endfunction
+  function void finish_bulk(bit invalid);
+    if(transaction==null) return;
+    transaction.malformed|=invalid;
+    transaction.finished=$time;
+    if(cfg.en_monitor_ap) bulk_events.write(transaction);
+    transaction=null;
+  endfunction
+  // Track successful SET_CONFIGURATION and endpoint CLEAR_FEATURE
+  // transfers separately for each device. A new SETUP supersedes old state.
+  typedef struct packed {bit config_change,rd; bit [3:0] ep;} toggle_action_t;
+  toggle_action_t staged[bit[6:0]],action;
+  bit [6:0] control_address;
+  int control_step;
+  function void observe_control(transfer_t pkt);
+    if(pkt.pid inside {1,4,5,8,9,13}) begin
+      control_step=0;
+      if(pkt.endpoint || ignore_split) return;
+      control_address=pkt.address;
+      if(pkt.pid==13) begin
+        staged.delete(control_address); control_step=1;
+      end else if(pkt.pid==9 && staged.exists(control_address)) control_step=3;
+      return;
+    end
+    case(control_step)
+      1: begin
+        control_step=0;
+        if(pkt.pid!=3 || pkt.words.size()!=8 || pkt.words[6] || pkt.words[7]) return;
+        action='0;
+        if(pkt.words[0]==0 && pkt.words[1]==9) action.config_change=1;
+        else if(pkt.words[0]==2 && pkt.words[1]==1 && !pkt.words[2] &&
+                !pkt.words[3] && !pkt.words[4][6:4] && !pkt.words[5]) begin
+          action.ep=pkt.words[4][3:0]; action.rd=pkt.words[4][7];
+        end else return;
+        control_step=2;
+      end
+      2: begin
+        if(pkt.pid==2) staged[control_address]=action;
+        control_step=0;
+      end
+      3: begin
+        control_step=(pkt.pid==11 && !pkt.words.size())?4:0;
+        if(pkt.pid==14) staged.delete(control_address);
+      end
+      4: begin
+        if(pkt.pid==2) begin
+          action=staged[control_address];
+          if(action.config_change) begin
+            for(int i=1;i<16;i++) begin
+              reset_pipe(control_address,i,0); reset_pipe(control_address,i,1);
+            end
+          end else reset_pipe(control_address,action.ep,action.rd);
+          staged.delete(control_address);
+        end
+        control_step=0;
+      end
+      default: control_step=0;
+    endcase
+  endfunction
+  function void observe_bulk(transfer_t pkt);
+    bit [11:0] key;
+    bit rd,expected;
+    if(pkt.aborted_by_reset || pkt.malformed) begin
+      control_step=0; ignore_split=0; finish_bulk(1); return;
+    end
+    observe_control(pkt);
+    if(pkt.pid inside {1,4,5,8,9,13}) begin
+      finish_bulk(1);
+      if(pkt.pid==8) begin ignore_split=1; return; end
+      if(ignore_split) begin ignore_split=0; return; end
+      if(!(pkt.pid inside {1,4,9}) || !pkt.endpoint ||
+         !(pkt.pid==9?cfg.bulk_in_mask[pkt.endpoint]:cfg.bulk_out_mask[pkt.endpoint])) return;
+      transaction=usb20_bulk_event::type_id::create("bulk");
+      transaction.token=pkt.pid; transaction.address=pkt.address;
+      transaction.endpoint=pkt.endpoint; transaction.started=pkt.started;
+      token_cycle=cycle_count;
+      return;
+    end
+    if(transaction==null) return;
+    rd=transaction.token==9;
+    key={transaction.address,transaction.endpoint,rd};
+    expected=expected_toggle.exists(key)?expected_toggle[key]:0;
+    if(pkt.pid inside {3,11}) begin
+      if(transaction.token==4 || transaction.data_pid!=0) begin finish_bulk(1); return; end
+      transaction.data_pid=pkt.pid; transaction.bytes=pkt.words;
+      return;
+    end
+    transaction.response_pid=pkt.pid;
+    case(transaction.token)
+      4: transaction.malformed=!pkt.high_speed || !(pkt.pid inside {2,10,14});
+      9: transaction.malformed=transaction.data_pid?pkt.pid!=2:!(pkt.pid inside {10,14});
+      1: transaction.malformed=!transaction.data_pid ||
+           (!(pkt.pid inside {2,10,14}) && !(pkt.high_speed && pkt.pid==6));
+    endcase
+    if(!transaction.malformed && transaction.data_pid && (pkt.pid inside {2,6})) begin
+      transaction.duplicate=transaction.data_pid!=(expected?11:3);
+      transaction.accepted=!transaction.duplicate;
+      if(transaction.accepted) expected_toggle[key]=!expected;
+    end
+    finish_bulk(0);
+  endfunction
   uvm_analysis_port #(int unsigned) outstanding_ap;
   bit in_reset=1;
   int unsigned outstanding;
-  longint unsigned cycle_count;
   protected transfer_t active_items[$];
   protected uvm_phase current_phase;
   function transfer_t begin_transfer(string label);
@@ -126,6 +257,7 @@ class usb20_monitor extends uvm_monitor;
     item.finished=$time; outstanding=active_items.size();
     if(item.aborted_by_reset) item.reason="reset";
     else if(item.malformed && !item.reason.len()) item.reason="framing";
+    observe_bulk(item);
     internal_ap.write(item);
     post_observe(item);
     if(cfg.trace_en) `uvm_info("OBSERVED",item.convert2string(),UVM_MEDIUM)
@@ -144,6 +276,7 @@ class usb20_monitor extends uvm_monitor;
   function new(string name,uvm_component parent);
     super.new(name,parent); transfers=new("transfers",this);
     internal_ap=new("internal_ap",this);
+    bulk_events=new("bulk_events",this);
     outstanding_ap=new("outstanding_ap",this); samples=new("samples",this);
   endfunction
   task run_phase(uvm_phase phase);
@@ -155,10 +288,15 @@ class usb20_monitor extends uvm_monitor;
       @(cfg.vif.mon);
       cycle_count++;
       if(cfg.vif.mon.rst_n!==1) begin
-        if(!in_reset) terminate_partial(1);
+        if(!in_reset) begin
+          terminate_partial(1); finish_bulk(1); expected_toggle.delete(); ignore_split=0;
+          staged.delete(); control_step=0;
+        end
         in_reset=1; continue;
       end
       in_reset=0;
+      if(transaction!=null && cfg.decode_limit && cycle_count-token_cycle>=cfg.decode_limit)
+        finish_bulk(1);
       if(cfg.decode_limit && active_items.size() &&
          cycle_count-active_items[0].start_cycle>=cfg.decode_limit)
         terminate_partial(0,"timeout");

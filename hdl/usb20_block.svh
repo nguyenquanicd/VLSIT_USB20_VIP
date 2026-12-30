@@ -1,6 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 
+// DATA toggle and pending PING state belong to the addressed pipe.
+typedef bit [11:0] bulk_key_t;
+bit bulk_toggle[bulk_key_t],bulk_ping[bulk_key_t];
+function automatic void reset_bulk_endpoint(input bit [6:0] addr,input bit [3:0] ep,input bit rd);
+  bulk_key_t key;
+  key={addr,ep,rd}; bulk_toggle.delete(key); bulk_ping.delete(key);
+endfunction
+function automatic void reset_bulk_device(input bit [6:0] addr);
+  for(int i=1;i<16;i++) begin
+    reset_bulk_endpoint(addr,i,0); reset_bulk_endpoint(addr,i,1);
+  end
+endfunction
+function automatic void reset_bulk();
+  bulk_toggle.delete(); bulk_ping.delete();
+endfunction
+always @(negedge rst_n) reset_bulk();
+
 task automatic transfer_block(
   input int unsigned pid, addr, ep, frame_number, reset_bits,
   inout logic [31:0] words[$],
@@ -15,6 +32,7 @@ task automatic transfer_block(
   bit mix;
   bit [7:0] b;
   if(reset_bits) begin
+    reset_bulk();
     oe=1; dp_out=0; dm_out=0; repeat(reset_bits) tick();
     oe=0; return;
   end
@@ -74,13 +92,13 @@ task automatic receive_packet(
   if(high_speed) begin
     logic raw[$];
     int sync_bits,eop;
-    while({dp_in,dm_in}!==2'b00) tick();
-    while({dp_in,dm_in}===2'b00) tick();
+    while({dp_in,dm_in}!==2'b00) sample_edge();
+    while({dp_in,dm_in}===2'b00) sample_edge();
     last_dp=1;
     while({dp_in,dm_in}!==2'b00) begin
       if($isunknown({dp_in,dm_in}) || dp_in==dm_in || raw.size()>9800) begin status=2; return; end
       raw.push_back(dp_in==last_dp); last_dp=dp_in;
-      tick();
+      sample_edge();
     end
     sync_bits=0;
     while(sync_bits<raw.size() && !raw[sync_bits]) sync_bits++;
@@ -100,8 +118,8 @@ task automatic receive_packet(
     end
     if(stream.size()<16 || ({stream[11],stream[10],stream[9],stream[8]}==5)!=(eop==40)) status=2;
   end else begin
-  while({dp_in,dm_in}!==2'b10) tick();
-  while({dp_in,dm_in}===2'b10) tick();
+  while({dp_in,dm_in}!==2'b10) sample_edge();
+  while({dp_in,dm_in}===2'b10) sample_edge();
   last_dp=1; run_len=0;
   while({dp_in,dm_in}!==2'b00) begin
     if($isunknown({dp_in,dm_in}) || dp_in==dm_in || stream.size()>8224) begin status=2; return; end
@@ -112,10 +130,10 @@ task automatic receive_packet(
     end else begin
       stream.push_back(v); run_len=v?run_len+1:0;
     end
-    tick();
+    sample_edge();
   end
-  tick(); if({dp_in,dm_in}!==2'b00) status=2;
-  tick(); if({dp_in,dm_in}!==2'b10) status=2;
+  sample_edge(); if({dp_in,dm_in}!==2'b00) status=2;
+  sample_edge(); if({dp_in,dm_in}!==2'b10) status=2;
   end
   n=stream.size();
   if(run_len==6 || n<16 || n%8) begin status=2; return; end
@@ -163,10 +181,13 @@ task automatic receive_packet(
 endtask
 
 
-task automatic host_packet(input int unsigned pid,addr,ep,frame_no,input logic [31:0] data[$]);
+task automatic host_emit(input int unsigned pid,addr,ep,frame_no,input logic [31:0] data[$]);
   logic [31:0] unused[$],info[$];
   int unsigned status;
   transfer_block(pid,addr,ep,frame_no,0,data,unused,info,status);
+endtask
+task automatic host_packet(input int unsigned pid,addr,ep,frame_no,input logic [31:0] data[$]);
+  host_emit(pid,addr,ep,frame_no,data);
   repeat(2) tick();
 endtask
 task automatic host_transaction(input int unsigned token,addr,ep,input bit toggle,
@@ -175,16 +196,19 @@ task automatic host_transaction(input int unsigned token,addr,ep,input bit toggl
   int unsigned status;
   response_pid=0;
   if(!(token inside {1,9,13}) && !(high_speed && token==4)) return;
-  host_packet(token,addr,ep,0,{});
-  if(token!=9 && token!=4) host_packet(toggle?11:3,0,0,0,data);
+  if(token==9 || token==4) host_emit(token,addr,ep,0,{});
+  else begin
+    host_packet(token,addr,ep,0,{});
+    host_emit(toggle?11:3,0,0,0,data);
+  end
   capture_frame(bytes,info,status);
-  if(status || !info.size()) return;
+  if(status || !info.size()) begin repeat(2) tick(); return; end
   response_pid=info[0];
   if(token==4 && !(response_pid inside {2,10,14})) response_pid=0;
   if(token==9 && (response_pid inside {3,11})) begin
     repeat(2) tick(); host_packet(2,0,0,0,{});
     if(response_pid==(toggle?11:3)) data=bytes; else response_pid=0;
-  end
+  end else repeat(2) tick();
 endtask
 task automatic control_request(input int unsigned addr,input bit [63:0] setup_bytes,
   input int unsigned max_packet,inout logic [31:0] data[$],output bit ok);
@@ -212,6 +236,9 @@ task automatic control_request(input int unsigned addr,input bit [63:0] setup_by
   payload.delete();
   if(setup_bytes[7] && n) begin host_transaction(1,addr,0,1,payload,pid); ok=pid==2; end
   else begin host_transaction(9,addr,0,1,payload,pid); ok=pid==11 && payload.size()==0; end
+  if(ok && setup_bytes[15:0]==16'h0102 && setup_bytes[31:16]==0)
+    reset_bulk_endpoint(addr,setup_bytes[35:32],setup_bytes[39]);
+  if(ok && setup_bytes[15:0]==16'h0900) reset_bulk_device(addr);
 endtask
 
 
@@ -524,4 +551,102 @@ task automatic split_calendar(inout reservation_t entries[$],input int unsigned 
     end join
     if(!done) begin oe=0; status=2; return; end
   end
+endtask
+
+
+// IN uses requested as capacity. OUT uses the actual queue length.
+// A failed OUT preserves its original data. completed counts accepted bytes.
+task automatic bulk_transfer(input bit rd,input bit [6:0] addr,input bit [3:0] ep,
+    input int unsigned mps,requested,input bit append_zlp,
+    input int unsigned retries,backoff_ticks,inout logic [31:0] data[$],
+    output int unsigned completed,packets,status,output bit next_toggle,
+    output logic [31:0] history[$]);
+  bulk_key_t key;
+  logic [31:0] chunk[$],info[$];
+  bit toggle,probe,need_zero;
+  int unsigned n,failed,pid,rc;
+  key={addr,ep,rd};
+  toggle=bulk_toggle.exists(key)?bulk_toggle[key]:0;
+  probe=high_speed && !rd && bulk_ping.exists(key) && bulk_ping[key];
+  next_toggle=toggle; history.delete(); completed=0; packets=0; status=1;
+  if(!ep || (high_speed?mps!=512:!(mps inside {8,16,32,64})) || (rd && append_zlp)) return;
+  if(rd) data.delete();
+  else foreach(data[i]) if($isunknown(data[i][7:0]) || data[i][31:8]!==0) return;
+  need_zero=!rd && (!data.size() || (append_zlp && data.size()%mps==0));
+  failed=0; status=0;
+  while(rd?(completed<requested || !packets):(completed<data.size() || need_zero)) begin
+    if(probe) begin
+      chunk.delete();
+      host_transaction(4,addr,ep,0,chunk,pid);
+      history.push_back({8'd4,24'(pid)});
+      if(pid==14) begin status=2; return; end
+      if(pid==2) begin bulk_ping.delete(key); probe=0; end
+      else begin
+        if(failed>=retries) begin status=3; return; end
+        failed++; repeat(backoff_ticks) tick(); continue;
+      end
+    end
+    chunk.delete();
+    if(rd) begin
+      host_emit(9,addr,ep,0,{});
+      capture_frame(chunk,info,rc);
+      pid=(!rc && info.size())?info[0]:0;
+      if(pid inside {3,11}) begin
+        if(chunk.size()>mps) begin status=5; return; end
+        repeat(2) tick(); host_packet(2,0,0,0,{});
+      end
+    end else begin
+      n=data.size()-completed;
+      if(n>mps) n=mps;
+      for(int i=0;i<n;i++) chunk.push_back(data[completed+i]);
+      host_transaction(1,addr,ep,toggle,chunk,pid);
+    end
+    if(rd && !(pid inside {3,11})) repeat(2) tick();
+    history.push_back({rd?8'd9:8'd1,24'(pid)});
+    if(pid==14) begin status=2; return; end
+    if(rd?(pid==(toggle?11:3)):(pid==2 || (high_speed && pid==6))) begin
+      failed=0; packets++; toggle=!toggle; bulk_toggle[key]=toggle; next_toggle=toggle;
+      if(rd) begin
+        n=requested-completed;
+        foreach(chunk[i]) if(data.size()<requested) data.push_back(chunk[i]);
+        completed=data.size();
+        if(chunk.size()>n) begin
+          status=5; return;
+        end
+        if(chunk.size()<mps) return;
+      end else begin
+        completed+=n;
+        if(!n) need_zero=0;
+        if(pid==6) begin probe=1; bulk_ping[key]=1; end
+      end
+    end else begin
+      // Duplicate IN was ACKed but must not be delivered twice.
+      if(!rd && high_speed && pid==10) begin probe=1; bulk_ping[key]=1; end
+      if(failed>=retries) begin status=3; return; end
+      failed++; repeat(backoff_ticks) tick();
+    end
+  end
+endtask
+
+task automatic endpoint_halt(input bit [6:0] addr,input bit [3:0] ep,input bit rd,set_halt,
+    output bit ok);
+  logic [31:0] unused[$];
+  bit [63:0] setup;
+  ok=0;
+  if(!ep) return;
+  setup={16'b0,8'b0,rd,3'b0,ep,16'b0,set_halt?8'd3:8'd1,8'h02};
+  control_request(addr,setup,high_speed?64:8,unused,ok);
+endtask
+
+
+task automatic endpoint_status(input bit [6:0] addr,input bit [3:0] ep,
+    input bit rd,output bit halted,ok);
+  logic [31:0] bytes[$];
+  bit [63:0] setup;
+  ok=0; halted=0;
+  if(!ep) return;
+  setup={16'd2,8'b0,rd,3'b0,ep,16'b0,16'h0082};
+  control_request(addr,setup,high_speed?64:8,bytes,ok);
+  if(!ok || bytes.size()!=2 || $isunknown(bytes[0][0])) begin ok=0; return; end
+  halted=bytes[0][0];
 endtask

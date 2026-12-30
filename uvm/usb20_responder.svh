@@ -20,6 +20,13 @@ class usb20_responder extends uvm_component;
       `uvm_fatal("ENDPOINT","Set response.id to an IN endpoint from 1 through 15")
     vif.in_queue[snapshot.id].push_back(snapshot);
   endtask
+  function bit post_bulk_in(input int unsigned ep,mps,input logic [31:0] bytes[$],
+                            input bit append_zlp=0);
+    return vif.post_bulk_in(ep,mps,bytes,append_zlp);
+  endfunction
+  function bit take_out(input int unsigned ep,output usb20_responder_pkg::packet result);
+    return vif.take_out(ep,result);
+  endfunction
   task run_phase(uvm_phase phase);
     usb20_responder_pkg::packet p;
     fork
