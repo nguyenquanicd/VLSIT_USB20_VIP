@@ -126,6 +126,7 @@ task automatic receive_packet(
   responses.push_back(b[3:0]);
   case(b[1:0])
     0: begin
+      if(high_speed && b==8'h3c && n==16) return;
       if(!high_speed || b!=8'h78 || n!=40) begin status=2; return; end
       crc=31; words.push_back(0);
       for(int j=0;j<19;j++) begin
@@ -365,4 +366,66 @@ task automatic cdc_line_coding(input int unsigned addr,mps,input bit[15:0] iface
   for(int i=0;i<4;i++) data.push_back(baud[8*i+:8]);
   data.push_back(stops); data.push_back(parity); data.push_back(width);
   class_request(addr,mps,iface,0,7,'h20,0,data,ok);
+endtask
+
+
+// Call at the beginning of the allocated start microframe. One reference tick per HS bit.
+task automatic periodic_split(input bit[6:0] hub,port_no,addr,input bit[3:0] ep,
+    input bit iso,rd,slow,toggle,input int unsigned slot_ticks,complete_slots,
+    inout logic[31:0] payload[$],output int unsigned result);
+  logic [31:0] chunk[$],info[$],assembled[$];
+  int unsigned elapsed,rc,offset,limit,pid;
+  bit done;
+  result=0; elapsed=0; offset=0;
+  if(!high_speed || !slot_ticks || !hub || !port_no || (slow && iso) ||
+     (!rd && payload.size()>(iso?1023:slow?8:64)) ||
+     ((!iso || rd) && (!complete_slots || complete_slots>8))) return;
+  limit=iso && !rd?6:2+complete_slots;
+  fork begin
+    fork
+      begin
+        repeat(limit*slot_ticks) begin tick(); elapsed++; end
+      end
+      begin
+        if(iso && !rd) begin
+          do begin
+            int n;
+            n=payload.size()-offset; if(n>188) n=188;
+            chunk.delete();
+            for(int i=0;i<n;i++) chunk.push_back(payload[offset+i]);
+            split_token(hub,port_no,0,offset==0,offset+n==payload.size(),1);
+            host_packet(1,addr,ep,0,{}); host_packet(3,0,0,0,chunk);
+            offset+=n;
+            if(offset<payload.size()) wait(elapsed>=(offset/188)*slot_ticks);
+          end while(offset<payload.size());
+          result=3;
+        end else begin
+          split_token(hub,port_no,0,slow,0,iso?1:3);
+          host_packet(rd?9:1,addr,ep,0,{});
+          if(!rd) host_packet(toggle?11:3,0,0,0,payload);
+          for(int j=0;j<complete_slots;j++) begin
+            if(elapsed>=(3+j)*slot_ticks) begin result=0; break; end
+            wait(elapsed>=(2+j)*slot_ticks);
+            split_token(hub,port_no,1,slow,0,iso?1:3);
+            host_packet(rd?9:1,addr,ep,0,{});
+            capture_frame(chunk,info,rc);
+            if(rc || !info.size()) begin result=0; break; end
+            pid=info[0]; result=pid;
+            if(pid==6) continue;
+            if(!rd || !(pid inside {3,11,15})) break;
+            if(!iso && pid!=(toggle?11:3)) begin result=0; break; end
+            if(iso && (pid==11 || chunk.size()>188 || assembled.size()+chunk.size()>1023)) begin
+              result=0; break;
+            end
+            foreach(chunk[k]) assembled.push_back(chunk[k]);
+            if(iso && pid==15) continue;
+            payload=assembled; break;
+          end
+        end
+        done=1;
+      end
+    join_any
+    disable fork;
+  end join
+  if(!done) begin oe=0; result=0; end
 endtask

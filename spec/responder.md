@@ -22,7 +22,7 @@ Populate descriptors[(type<<8)|index] and in_queue[endpoint] with byte packets. 
 
 ## Limits
 
-Device descriptors and microframe placement remain topology-specific. Isochronous and interrupt splits require raw scheduling. Trace measurements require external waveforms and do not certify electrical compliance. See [extension API](extensions.md) for details. No qualification results.
+Reserve the endpoint window and SOF timing in the host schedule. Avoid collisions across hubs and endpoints. Physical compliance needs calibrated measurements. See [USB 2.0 split transactions](https://www.usb.org/document-library/usb-20-specification). See [extension API](extensions.md) for details. No qualification results.
 
 ## Companion API
 
@@ -39,3 +39,8 @@ Use standalone interface tasks only with the corresponding driver quiescent, res
 ## HS SPLIT tokens, control and bulk phases, HID and CDC helpers
 
 See the [profile API and configuration](profiles.md). Runtime qualification is deferred.
+
+
+## Periodic interrupt and isochronous hub splits
+
+See the [advanced mode API and configuration](modes.md). Runtime qualification is deferred.

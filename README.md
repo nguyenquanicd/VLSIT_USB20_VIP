@@ -31,7 +31,7 @@ Full-speed endpoint responder with SETUP decoding, descriptor reads, deferred ad
 
 Use host_packet with PID 5 and an externally scheduled frame number. host_transaction handles one IN, OUT or SETUP transaction. control_request packs setup bytes in wire order starting at the low byte. Issue GET_DESCRIPTOR, SET_ADDRESS and SET_CONFIGURATION through this API. Bound response time externally.
 
-**Current limits** — Device descriptors and microframe placement remain topology-specific. Isochronous and interrupt splits require raw scheduling. Trace measurements require external waveforms and do not certify electrical compliance.
+**Current limits** — Reserve the endpoint window and SOF timing in the host schedule. Avoid collisions across hubs and endpoints. Physical compliance needs calibrated measurements. See [USB 2.0 split transactions](https://www.usb.org/document-library/usb-20-specification).
 
 
 ## Extended profile
@@ -42,3 +42,8 @@ Use host_packet with PID 5 and an externally scheduled frame number. host_transa
 ## HS SPLIT tokens, control and bulk phases, HID and CDC helpers
 
 See the [profile API and configuration](spec/profiles.md). Runtime qualification is deferred.
+
+
+## Periodic interrupt and isochronous hub splits
+
+See the [advanced mode API and configuration](spec/modes.md). Runtime qualification is deferred.

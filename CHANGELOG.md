@@ -20,3 +20,8 @@ HS packet timing, chirp detection, device enumeration and periodic endpoint sche
 ## HS SPLIT tokens, control and bulk phases, HID and CDC helpers
 
 See the [profile API and configuration](spec/profiles.md). Runtime qualification is deferred.
+
+
+## Periodic interrupt and isochronous hub splits
+
+See the [advanced mode API and configuration](spec/modes.md). Runtime qualification is deferred.

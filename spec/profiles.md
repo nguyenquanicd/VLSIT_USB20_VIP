@@ -6,7 +6,7 @@ Call split_phase separately for start and complete in scheduled microframes. Ret
 
 ## Integration
 
-Device descriptors and microframe placement remain topology-specific. Isochronous and interrupt splits require raw scheduling. Trace measurements require external waveforms and do not certify electrical compliance.
+Reserve the endpoint window and SOF timing in the host schedule. Avoid collisions across hubs and endpoints. Physical compliance needs calibrated measurements. See [USB 2.0 split transactions](https://www.usb.org/document-library/usb-20-specification).
 
 Use sim/usb20_vip.f from the VIP root with the UVM library available. Instantiate optional interfaces explicitly. Assign one owner per driven signal and provide reset and a testbench timeout.
 
@@ -21,3 +21,8 @@ See [earlier extensions](extensions.md), [responder](responder.md) and [transfer
 ## Status
 
 Design reference — USB 2.0 chapters 7–9. Runtime qualification is NOT_RUN. Stimulus policies cannot serve as independent RTL DUTs.
+
+
+## Periodic interrupt and isochronous hub splits
+
+See the [advanced mode API and configuration](modes.md). Runtime qualification is deferred.

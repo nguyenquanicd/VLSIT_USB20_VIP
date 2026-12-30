@@ -3,7 +3,7 @@
   "tag": "usb20",
   "protocol": "USB 2.0",
   "scope": "Full-speed DATA0/1/2 and MDATA with CRC16, zero-length payloads, SOF, token and handshake PIDs, digital reset, full-speed packet receive with NRZI decoding, bit unstuffing, PID complement and CRC checks",
-  "deferred": "Device descriptors and microframe placement remain topology-specific. Isochronous and interrupt splits require raw scheduling. Trace measurements require external waveforms and do not certify electrical compliance.",
+  "deferred": "Reserve the endpoint window and SOF timing in the host schedule. Avoid collisions across hubs and endpoints. Physical compliance needs calibrated measurements. See [USB 2.0 split transactions](https://www.usb.org/document-library/usb-20-specification).",
   "outputs": {
     "dp_out": 1,
     "dm_out": 1,
@@ -34,5 +34,6 @@
   "responder": "Full-speed endpoint responder with SETUP decoding, descriptor reads, deferred address assignment, configuration and endpoint queues. Digital high-speed chirp stimulus",
   "role_extension": "Full-speed endpoints, descriptor and control transfers, SOF scheduling and chirp stimulus",
   "extensions": "HS packet timing, chirp detection, device enumeration and periodic endpoint scheduler",
-  "profile": "HS SPLIT tokens, control and bulk phases, HID and CDC helpers"
+  "profile": "HS SPLIT tokens, control and bulk phases, HID and CDC helpers",
+  "advanced_modes": "Periodic interrupt and isochronous hub splits"
 }
