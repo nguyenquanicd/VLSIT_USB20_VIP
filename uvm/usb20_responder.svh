@@ -13,7 +13,12 @@ class usb20_responder extends uvm_component;
       `uvm_fatal("VIF","Missing usb20_responder_if")
   endfunction
   task post(usb20_responder_pkg::packet response);
-    vif.replies.put(response);
+    usb20_responder_pkg::packet snapshot;
+    if(response==null) `uvm_fatal("REPLY","Null policy packet")
+    snapshot=new response;
+    if(snapshot.id<1 || snapshot.id>15)
+      `uvm_fatal("ENDPOINT","Set response.id to an IN endpoint from 1 through 15")
+    vif.in_queue[snapshot.id].push_back(snapshot);
   endtask
   task run_phase(uvm_phase phase);
     usb20_responder_pkg::packet p;

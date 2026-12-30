@@ -57,3 +57,10 @@ See [multi-step UVM operations](spec/services.md) for command fields and an exam
 The decoder checks CRC5 for token and SPLIT fields and CRC16 for data including zero-length packets. Use usb20_ping_seq on the high-speed host. Set command.p_addr, command.p_ep and retry_limit. Only NAK triggers a retry. history contains returned PIDs in attempt order. ACK is 2, NAK is 10 and STALL is 14. Check command.completion first. The device responder uses stalled and ping_busy per endpoint and ignores isochronous OUT PING. A PING leaves the DATA toggle unchanged.
 
 Runtime qualification remains deferred.
+
+
+## Endpoint-routed IN packets
+
+Use peer.post with packet.id set to endpoint 1 through 15. The UVM wrapper now enqueues a copy in in_queue[id], the queue actually consumed on IN. Pre-segment transfers into endpoint-sized payloads. Endpoint zero uses the control engine. In direct mode continue to use bus.in_queue[ep].
+
+See [response policy and reset behavior](spec/responder.md).

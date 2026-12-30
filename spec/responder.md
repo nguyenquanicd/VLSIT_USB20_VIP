@@ -16,7 +16,7 @@ Declare peer as usb20_vip_pkg::usb20_responder. The enclosing test owns phase ob
 
 ## Response policy
 
-Use usb20_responder_pkg::packet for exchanges. The fields data, mask and side are 32-bit queues. Transfer ownership after posting. The default next_reply policy consumes a preloaded bus.replies entry or returns an empty zero-delay packet. Set blocking_reply only when a policy is ready to supply packets before their deadline. Missing data reads as zero. A reset cancels the in-flight task. Queue contents persist across reset so the testbench must remove stale policy entries before deassertion.
+Use usb20_responder_pkg::packet for exchanges. The fields data, mask and side are 32-bit queues. Transfer ownership after posting. The default next_reply policy consumes a preloaded bus.replies entry or returns an empty zero-delay packet. Set blocking_reply only when a policy is ready to supply packets before their deadline. Missing data reads as zero. A reset cancels the in-flight task. Legacy queue contents persist by default. Set flush_on_reset to discard stale policy entries.
 
 Populate descriptors[(type<<8)|index] and in_queue[endpoint] with byte packets. Use the external rst_n for bus reset. Pre-segment endpoint payloads. Call chirp outside service. The IN handshake wait is bounded by host_ack_timeout.
 
@@ -54,3 +54,14 @@ See the [combined mode API](combinations.md). Runtime qualification is deferred.
 ## HID and CDC control responses plus high-speed hub translation
 
 See the [peer and monitor API](peer_modes.md). Runtime qualification is deferred.
+
+
+## Endpoint-routed IN packets
+
+Use peer.post with packet.id set to endpoint 1 through 15. The UVM wrapper now enqueues a copy in in_queue[id], the queue actually consumed on IN. Pre-segment transfers into endpoint-sized payloads. Endpoint zero uses the control engine. In direct mode continue to use bus.in_queue[ep].
+
+The generic replies mailbox does not feed device IN traffic. Existing code using the UVM post method must now supply a valid nonzero endpoint. Invalid endpoint IDs are fatal.
+
+### Reset and ownership
+
+Each observation is a packet snapshot with a monotonically increasing ticket and the current reset epoch. The UVM post method copies its argument. Configure flush_on_reset before service to discard pending requests and queued responses at an asserted reset during service. This includes any keyed policies, AXI read replies, UART mirror or USB endpoint queues present in this interface. Configuration tables and mapped storage remain separate. The default retains queued traffic. Direct users can call discard_queued while service is quiescent. Runtime qualification remains deferred.

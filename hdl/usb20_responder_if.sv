@@ -2,6 +2,9 @@
 package usb20_responder_pkg;
   timeunit 1ns; timeprecision 1ps;
   class packet;
+    longint unsigned ticket;
+    int unsigned epoch;
+    bit needs_reply;
     bit [63:0] address;
     bit [31:0] id,meta,code;
     bit write;
@@ -29,6 +32,7 @@ interface usb20_responder_if  (
   mailbox #(packet) replies=new();
   bit blocking_reply=0;
   bit running=0;
+  bit flush_on_reset=0;
   int unsigned reset_epoch=0;
   task automatic next_reply(output packet p);
     if(blocking_reply) replies.get(p);
@@ -158,7 +162,7 @@ interface usb20_responder_if  (
         partial_iso.delete(route);
       end
     end
-    requests.put(q);
+    notify_request(q);
     if(et inside {0,2}) send_packet(2,{});
   endtask
   task automatic idle();
@@ -184,7 +188,7 @@ interface usb20_responder_if  (
       if(iso_out[ep]) return;
       q=new(); q.id=ep; q.meta=pid; q.write=0;
       q.code=stalled[ep]?14:(ping_busy[ep]?10:2);
-      requests.put(q);
+      notify_request(q);
       send_packet(q.code,{});
       return;
     end
@@ -192,7 +196,7 @@ interface usb20_responder_if  (
     q=new(); q.id=ep; q.meta=pid; q.write=pid!=9;
     if(pid==9) begin
       int n;
-      requests.put(q);
+      notify_request(q);
       if(stalled[ep]) begin send_packet(14,{}); return; end
       if(ep==0) begin
         payload.delete(); n=control.size()<max_packet?control.size():max_packet;
@@ -225,7 +229,7 @@ interface usb20_responder_if  (
       link.capture_frame(payload,info,rc);
       if(rc || !info.size() || !(info[0] inside {3,11})) return;
       if(ep!=0 && iso_out[ep] && pid==1) begin
-        q.data=payload; requests.put(q); return;
+        q.data=payload; notify_request(q); return;
       end
       if(pid==13) begin
         if(ep || payload.size()!=8 || info[0]!=3) return;
@@ -256,7 +260,7 @@ interface usb20_responder_if  (
         end
         out_toggle[ep]=!out_toggle[ep];
       end
-      q.data=payload; requests.put(q); send_packet(2,{});
+      q.data=payload; notify_request(q); send_packet(2,{});
     end
   endtask
 
@@ -273,6 +277,25 @@ interface usb20_responder_if  (
       disable fork;
       idle();
       reset_epoch++;
+      if(flush_on_reset) discard_queued();
     end
   endtask
+
+  longint unsigned last_ticket=0;
+  task automatic notify_request(input packet q,input bit reactive=0);
+    packet snapshot;
+    last_ticket++;
+    q.ticket=last_ticket; q.epoch=reset_epoch;
+    q.needs_reply=reactive;
+    snapshot=new q;
+
+    requests.put(snapshot);
+  endtask
+  function automatic void discard_queued();
+    packet old;
+    foreach(in_queue[ep]) in_queue[ep].delete();
+    while(requests.try_get(old)) begin end
+    while(replies.try_get(old)) begin end
+
+  endfunction
 endinterface

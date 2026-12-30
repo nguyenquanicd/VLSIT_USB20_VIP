@@ -75,5 +75,7 @@
     "usb20_chain_seq",
     "usb20_ping_seq"
   ],
-  "monitor_extension": "High-speed PING and packet CRC"
+  "monitor_extension": "High-speed PING and packet CRC",
+  "responder_api": "post",
+  "responder_policy": "Endpoint-routed IN packets"
 }
