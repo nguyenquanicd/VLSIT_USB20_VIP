@@ -54,7 +54,7 @@ class usb20_host_packet_cmd extends usb20_service_item;
     return super.do_compare(rhs,comparer);
   endfunction
   virtual task execute(virtual usb20_if bus);
-    if(!(p_pid inside {1,9,13,2,10,14,6,3,11,7,15,5}) ||
+    if((!(p_pid inside {1,9,13,2,10,14,6,3,11,7,15,5}) && !(p_pid==4 && bus.high_speed)) ||
        p_addr>127 || p_ep>15 || p_frame_no>2047 ||
        p_data.size()>(bus.high_speed?1024:1023) ||
        (!(p_pid inside {3,11,7,15}) && p_data.size())) begin status=1; return; end
@@ -101,7 +101,7 @@ class usb20_host_transaction_cmd extends usb20_service_item;
     return super.do_compare(rhs,comparer);
   endfunction
   virtual task execute(virtual usb20_if bus);
-    if(!(p_token inside {1,9,13}) || p_addr>127 || p_ep>15 ||
+    if((!(p_token inside {1,9,13}) && !(p_token==4 && bus.high_speed && !p_data.size())) || p_addr>127 || p_ep>15 ||
        (p_token==13 && (p_data.size()!=8 || p_toggle))) begin status=1; return; end
     bus.host_transaction(p_token,
       p_addr,
@@ -680,5 +680,25 @@ class usb20_chain_seq extends uvm_sequence #(usb20_item);
       end
     end
     unlock();
+  endtask
+endclass
+
+class usb20_ping_seq extends usb20_host_transaction_seq;
+  `uvm_object_utils(usb20_ping_seq)
+  int unsigned retry_limit=0;
+  int unsigned history[$];
+  function new(string name="usb20_ping_seq");
+    super.new(name);
+  endfunction
+  virtual task body();
+    history.delete();
+    command.p_token=4; command.p_data.delete();
+    forever begin
+      command.p_response_pid=0;
+      super.body();
+      history.push_back(command.p_response_pid);
+      if(command.completion!=usb20_item::OK || command.p_response_pid!=10 ||
+         history.size()>retry_limit) return;
+    end
   endtask
 endclass

@@ -72,6 +72,8 @@
     "usb20_cdc_line_coding_seq",
     "usb20_periodic_split_seq",
     "usb20_split_calendar_seq",
-    "usb20_chain_seq"
-  ]
+    "usb20_chain_seq",
+    "usb20_ping_seq"
+  ],
+  "monitor_extension": "High-speed PING and packet CRC"
 }

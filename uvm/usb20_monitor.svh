@@ -182,6 +182,18 @@ class usb20_monitor extends uvm_monitor;
     frame=null; bits.delete(); zeros=0;
   endfunction
 
+  function bit valid_crc(input bit decoded[$],input int width);
+    bit [15:0] crc,polynomial;
+    bit feedback;
+    crc=width==5?16'h001f:16'hffff;
+    polynomial=width==5?16'h0014:16'ha001;
+    for(int i=8;i<decoded.size()-width;i++) begin
+      feedback=crc[0]^decoded[i]; crc>>=1;
+      if(feedback) crc^=polynomial;
+    end
+    for(int i=0;i<width;i++) if(decoded[decoded.size()-width+i]==crc[i]) return 0;
+    return 1;
+  endfunction
   function void finish_packet();
     bit decoded[$];
     int sync_bits,eop,ones,n;
@@ -207,6 +219,7 @@ class usb20_monitor extends uvm_monitor;
     else begin
       for(int k=0;k<8;k++) pid_byte[k]=decoded[k];
       frame.pid=pid_byte[3:0]; frame.crc=0;
+      if(!frame.high_speed && frame.pid inside {4,6,7,8,15}) frame.malformed=1;
       if(pid_byte[7:4]!=~frame.pid || (frame.high_speed && (frame.pid==5)!=(eop==40)))
         frame.malformed=1;
       if(frame.pid[1:0]==3 && n>=24) begin
@@ -215,14 +228,19 @@ class usb20_monitor extends uvm_monitor;
           frame.words[$][k%8]=decoded[k];
         end
         for(int k=0;k<16;k++) frame.crc[k]=decoded[n-16+k];
-      end else if(frame.pid[1:0]==1 && n==24) begin
+      end else if((frame.pid[1:0]==1 || frame.pid==4) && n==24) begin
         for(int k=0;k<11;k++) frame.frame_number[k]=decoded[8+k];
         frame.address=frame.frame_number[6:0]; frame.endpoint=frame.frame_number[10:7];
         for(int k=0;k<5;k++) frame.crc[k]=decoded[19+k];
       end else if(frame.pid==8 && n==32) begin
         for(int k=0;k<19;k++) frame.split_token[k]=decoded[8+k];
         for(int k=0;k<5;k++) frame.crc[k]=decoded[27+k];
-      end else if(n!=8 || frame.pid[1:0] inside {1,3}) frame.malformed=1;
+      end else if(n!=8 || !(frame.pid inside {2,6,10,12,14})) frame.malformed=1;
+      if((frame.pid[1:0]==3 && n>=24 && !valid_crc(decoded,16)) ||
+         (n==24 && (frame.pid[1:0]==1 || frame.pid==4) && !valid_crc(decoded,5)) ||
+         (n==32 && frame.pid==8 && !valid_crc(decoded,5))) begin
+        frame.malformed=1; frame.reason="CRC mismatch";
+      end
     end
     publish(frame); frame=null; bits.delete(); zeros=0;
   endfunction

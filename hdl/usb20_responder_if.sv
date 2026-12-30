@@ -167,6 +167,8 @@ interface usb20_responder_if  (
     link.idle(); device_address=0; pending_address=-1; configuration=0; in_toggle=0; out_toggle=0; control.delete(); stalled=0;
   endtask
 
+  // OUT endpoint admission policy for the high-speed PING protocol.
+  bit [15:0] ping_busy=0;
   task automatic respond();
     packet q,r;
     logic [31:0] payload[$],info[$];
@@ -177,7 +179,16 @@ interface usb20_responder_if  (
     pid=info[0]; ep=payload[0][10:7];
     if(split_hub && high_speed && pid==8) begin split_service(payload[0]); return; end
     if(pid==5) begin frame_number=payload[0]; return; end
-    if(payload[0][6:0]!=device_address || !(pid inside {1,9,13})) return;
+    if(payload[0][6:0]!=device_address) return;
+    if(pid==4 && high_speed) begin
+      if(iso_out[ep]) return;
+      q=new(); q.id=ep; q.meta=pid; q.write=0;
+      q.code=stalled[ep]?14:(ping_busy[ep]?10:2);
+      requests.put(q);
+      send_packet(q.code,{});
+      return;
+    end
+    if(!(pid inside {1,9,13})) return;
     q=new(); q.id=ep; q.meta=pid; q.write=pid!=9;
     if(pid==9) begin
       int n;

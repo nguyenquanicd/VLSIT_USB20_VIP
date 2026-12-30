@@ -19,7 +19,7 @@ task automatic transfer_block(
     oe=0; return;
   end
   if(pid>15 || addr>127 || ep>15 || frame_number>2047) begin status=1; return; end
-  if(pid inside {1,9,13,2,10,14,6}) begin transfer(pid[3:0],addr[6:0],ep[3:0],tmp); return; end
+  if((pid==4 && high_speed) || pid inside {1,9,13,2,10,14,6}) begin transfer(pid[3:0],addr[6:0],ep[3:0],tmp); return; end
   if(!(pid inside {3,11,7,15,5}) || words.size()>(high_speed?1024:1023)) begin status=1; return; end
   oe=1; dp_out=1; dm_out=0; ones=0;
   repeat(high_speed?31:7) emit_bit(0); emit_bit(1);
@@ -124,7 +124,9 @@ task automatic receive_packet(
   for(int j=0;j<8;j++) b[j]=stream[8+j];
   if(b[7:4]!==~b[3:0]) status=2;
   responses.push_back(b[3:0]);
-  case(b[1:0])
+  // PING has a token payload despite its special PID group.
+  if(b==8'hb4 && !high_speed) begin status=2; return; end
+  case(b==8'hb4 ? 2'd1:b[1:0])
     0: begin
       if(high_speed && b==8'h3c && n==16) return;
       if(!high_speed || b!=8'h78 || n!=40) begin status=2; return; end
@@ -172,12 +174,13 @@ task automatic host_transaction(input int unsigned token,addr,ep,input bit toggl
   logic [31:0] info[$],bytes[$];
   int unsigned status;
   response_pid=0;
-  if(!(token inside {1,9,13})) return;
+  if(!(token inside {1,9,13}) && !(high_speed && token==4)) return;
   host_packet(token,addr,ep,0,{});
-  if(token!=9) host_packet(toggle?11:3,0,0,0,data);
+  if(token!=9 && token!=4) host_packet(toggle?11:3,0,0,0,data);
   capture_frame(bytes,info,status);
   if(status || !info.size()) return;
   response_pid=info[0];
+  if(token==4 && !(response_pid inside {2,10,14})) response_pid=0;
   if(token==9 && (response_pid inside {3,11})) begin
     repeat(2) tick(); host_packet(2,0,0,0,{});
     if(response_pid==(toggle?11:3)) data=bytes; else response_pid=0;
