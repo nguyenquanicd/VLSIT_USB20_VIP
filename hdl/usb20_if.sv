@@ -49,4 +49,5 @@ interface usb20_if(input logic clk, rst_n);
     input rst_n, dp_out, dm_out, oe, dp_in, dm_in;
   endclocking
   usb20_checker u_checker (.*);
+  `include "usb20_block.svh"
 endinterface

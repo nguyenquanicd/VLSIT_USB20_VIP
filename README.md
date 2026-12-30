@@ -2,7 +2,7 @@
 
 **Development preview · NOT_RUN · no approved gates**
 
-Full-speed digital D+/D- transmitter for ACK, NAK, STALL and token packets with CRC5 and NRZI stuffing. Deferred scope includes DATA packets, host scheduling, high speed, PHY timing, receive and enumeration.
+Full-speed DATA0/1/2 and MDATA with CRC16, zero-length payloads, SOF, token and handshake PIDs, digital reset, full-speed packet receive with NRZI decoding, bit unstuffing, PID complement and CRC checks. Deferred scope includes No high-speed negotiation, endpoint scheduling, analog PHY or enumeration.
 
 [Draft contract](spec/usb20_vip_spec.md) · [Interface and transfer task](hdl/usb20_if.sv) · [Active example](examples/quickstart/usb20_quickstart.sv) · [Passive example](examples/passive/usb20_passive.sv)
 
@@ -13,3 +13,12 @@ The sample stream is agent.monitor.samples. The item test checks constructor def
 [Checker](hdl/usb20_checker.sv) · [Preview configuration](spec/vip_config.json) · [Parent catalog](https://github.com/nguyenquanicd/VLSIT_OPEN_VIP_CORE)
 
 The preview configuration documents the source interface. It has not been approved as a flow input. The self-test covers item construction only. The shared base snapshot comes from VLSIT_ASIC_VIP_DESIGN_AI_FLOW d27f1da35e6d.
+
+## Extended transfers
+
+[Block API, protocol options and limitations](spec/block_api.md) · Development source, verification deferred.
+
+
+## Frame capture
+
+Set transaction.capture to 1. It takes priority over extended_mode. Start in J idle. Sample the resolved input pair once per bit at the bit center. Responses return the PID nibble. Words hold payload bytes or one 11-bit token field. A separate peer must generate any handshake.
