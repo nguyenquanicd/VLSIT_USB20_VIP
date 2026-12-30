@@ -19,3 +19,8 @@ See [advanced modes](modes.md), [profile API](profiles.md), [earlier extensions]
 ## Status
 
 Design reference — USB 2.0 chapters 7–9. Runtime qualification is NOT_RUN. Stimulus policies cannot serve as independent RTL DUTs.
+
+
+## HID and CDC control responses plus high-speed hub translation
+
+See the [peer and monitor API](peer_modes.md). Runtime qualification is deferred.

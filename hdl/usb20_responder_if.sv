@@ -64,7 +64,106 @@ interface usb20_responder_if  (
     link.oe=0;
   endtask
 
+
+  bit split_hub=0;
+  bit [6:0] hub_address=1;
+  bit [7:0] hid_protocol[int],hid_idle[int];
+  packet reports[int],coding[int];
+  bit [15:0] line_state[int];
+  logic [31:0] control_out[$];
+  int class_pending=-1,expected_out,write_key;
+  function automatic void class_setup(input logic[31:0] setup[$]);
+    int iface,key,length;
+    packet item;
+    iface=setup[4]+256*setup[5]; length=setup[6]+256*setup[7];
+    key=(iface<<16)|(setup[3]<<8)|setup[2];
+    case({setup[0][7:0],setup[1][7:0]})
+      16'ha101: if(reports.exists(key)) begin
+        item=reports[key]; control=item.data;
+      end else stalled[0]=1;
+      16'ha102: control.push_back(hid_idle.exists((iface<<8)|setup[2])?hid_idle[(iface<<8)|setup[2]]:0);
+      16'ha103: control.push_back(hid_protocol.exists(iface)?hid_protocol[iface]:1);
+      16'h210a: hid_idle[(iface<<8)|setup[2]]=setup[3];
+      16'h210b: hid_protocol[iface]=setup[2];
+      16'h2122: line_state[iface]={setup[3][7:0],setup[2][7:0]};
+      16'ha121: if(coding.exists(iface)) begin item=coding[iface]; control=item.data; end
+        else control='{32'h00,32'hc2,32'h01,0,0,0,8};
+      16'h2109,16'h2120: begin
+        if(!length || (setup[1]==32 && length!=7)) stalled[0]=1;
+        else begin
+          class_pending=setup[1]; expected_out=length;
+          write_key=class_pending==32?iface:key;
+        end
+      end
+      default: stalled[0]=1;
+    endcase
+    while(control.size()>length) void'(control.pop_back());
+  endfunction
+  function automatic void class_data(input logic [31:0] bytes[$]);
+    packet item;
+    foreach(bytes[j]) control_out.push_back(bytes[j]);
+    if(control_out.size()>expected_out ||
+       (bytes.size()<max_packet && control_out.size()<expected_out)) begin
+      stalled[0]=1; class_pending=-1;
+    end else if(control_out.size()==expected_out) begin
+      item=new(); item.data=control_out;
+      if(class_pending==32) coding[write_key]=item; else reports[write_key]=item;
+      class_pending=-1;
+    end
+  endfunction
+  // Translator-side stimulus. The application provides downstream outcomes per route.
+  packet translated[int][$];
+  packet partial_iso[int];
+  function automatic int route_key(input int port_no,addr,ep,input bit rd);
+    return (port_no<<12)|(addr<<5)|(ep<<1)|rd;
+  endfunction
+  task automatic split_service(input logic [18:0] token);
+    packet q,r;
+    int route,ep,addr,port_no,et,pid,rc,n;
+    logic [31:0] bytes[$],info[$],segment[$];
+    bit complete,rd;
+    if(token[6:0]!=hub_address) return;
+    port_no=token[14:8]; complete=token[7]; et=token[18:17];
+    link.capture_frame(bytes,info,rc);
+    if(rc || !bytes.size() || !info.size() || !(info[0] inside {1,9,13})) return;
+    pid=info[0]; rd=pid==9; addr=bytes[0][6:0]; ep=bytes[0][10:7];
+    route=route_key(port_no,addr,ep,rd);
+    if(complete) begin
+      if(!translated.exists(route) || !translated[route].size()) begin send_packet(6,{}); return; end
+      r=translated[route][0];
+      if(r.delay_cycles) begin r.delay_cycles--; send_packet(6,{}); return; end
+      if(r.code inside {2,6,10,14}) begin
+        send_packet(r.code,{}); void'(translated[route].pop_front()); return;
+      end
+      if(rd) begin
+        n=et==1 && r.data.size()>188?188:r.data.size();
+        repeat(n) segment.push_back(r.data.pop_front());
+        send_packet(r.data.size()?15:r.code==11?11:3,segment);
+        if(r.data.size()) return;
+      end else send_packet(2,{});
+      void'(translated[route].pop_front()); return;
+    end
+    q=new(); q.id=route; q.address=addr; q.meta=token; q.write=!rd;
+    q.side.push_back(pid);
+    if(!rd) begin
+      link.capture_frame(bytes,info,rc);
+      if(rc || !info.size() || !(info[0] inside {3,11})) return;
+      q.side.push_back(info[0]); q.data=bytes;
+      if(et==1) begin
+        if(token[15]) partial_iso[route]=q;
+        else if(partial_iso.exists(route)) begin
+          q=partial_iso[route]; foreach(bytes[k]) q.data.push_back(bytes[k]);
+        end else return;
+        if(!token[16]) return;
+        partial_iso.delete(route);
+      end
+    end
+    requests.put(q);
+    if(et inside {0,2}) send_packet(2,{});
+  endtask
   task automatic idle();
+    control_out.delete(); class_pending=-1; translated.delete(); partial_iso.delete();
+    hid_idle.delete(); hid_protocol.delete(); line_state.delete();
     link.idle(); device_address=0; pending_address=-1; configuration=0; in_toggle=0; out_toggle=0; control.delete(); stalled=0;
   endtask
 
@@ -76,6 +175,7 @@ interface usb20_responder_if  (
     link.capture_frame(payload,info,rc);
     if(rc || !info.size() || !payload.size()) return;
     pid=info[0]; ep=payload[0][10:7];
+    if(split_hub && high_speed && pid==8) begin split_service(payload[0]); return; end
     if(pid==5) begin frame_number=payload[0]; return; end
     if(payload[0][6:0]!=device_address || !(pid inside {1,9,13})) return;
     q=new(); q.id=ep; q.meta=pid; q.write=pid!=9;
@@ -119,7 +219,10 @@ interface usb20_responder_if  (
       if(pid==13) begin
         if(ep || payload.size()!=8 || info[0]!=3) return;
         in_toggle[0]=1; out_toggle[0]=1; stalled[0]=0; control.delete(); pending_address=-1;
-        case(payload[1])
+        class_pending=-1; control_out.delete();
+        if(payload[0][6:5]==1) class_setup(payload);
+        else if(payload[0][6:5]!=0) stalled[0]=1;
+        else case(payload[1])
           5: pending_address=payload[2][6:0];
           6: begin
             int key,length;
@@ -136,6 +239,10 @@ interface usb20_responder_if  (
       end else begin
         if(stalled[ep]) begin send_packet(14,{}); return; end
         if(info[0]!=(out_toggle[ep]?11:3)) begin send_packet(2,{}); return; end
+        if(!ep && class_pending>=0) begin
+          class_data(payload);
+          if(stalled[0]) begin send_packet(14,{}); return; end
+        end
         out_toggle[ep]=!out_toggle[ep];
       end
       q.data=payload; requests.put(q); send_packet(2,{});

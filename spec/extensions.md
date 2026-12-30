@@ -34,3 +34,8 @@ See the [advanced mode API and configuration](modes.md). Runtime qualification i
 ## SOF scheduling with multiple periodic hub routes
 
 See the [combined mode API](combinations.md). Runtime qualification is deferred.
+
+
+## HID and CDC control responses plus high-speed hub translation
+
+See the [peer and monitor API](peer_modes.md). Runtime qualification is deferred.

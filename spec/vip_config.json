@@ -36,5 +36,7 @@
   "extensions": "HS packet timing, chirp detection, device enumeration and periodic endpoint scheduler",
   "profile": "HS SPLIT tokens, control and bulk phases, HID and CDC helpers",
   "advanced_modes": "Periodic interrupt and isochronous hub splits",
-  "combinations": "SOF scheduling with multiple periodic hub routes"
+  "combinations": "SOF scheduling with multiple periodic hub routes",
+  "peer_features": "HID and CDC control responses plus high-speed hub translation",
+  "peer_constraints": "Supply the downstream outcome for each route. This packet interface does not instantiate a physical downstream USB bus."
 }
