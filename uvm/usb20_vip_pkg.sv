@@ -9,4 +9,5 @@ package usb20_vip_pkg;
   `include "usb20_coverage.svh"
   `include "usb20_agent.svh"
   `include "usb20_seq.svh"
+  `include "usb20_responder.svh"
 endpackage

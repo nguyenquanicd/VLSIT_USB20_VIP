@@ -104,3 +104,54 @@ task automatic capture_frame(
   endcase
 
 endtask
+
+
+task automatic host_packet(input int unsigned pid,addr,ep,frame_no,input logic [31:0] data[$]);
+  logic [31:0] unused[$],info[$];
+  int unsigned status;
+  transfer_block(pid,addr,ep,frame_no,0,data,unused,info,status);
+  repeat(2) tick();
+endtask
+task automatic host_transaction(input int unsigned token,addr,ep,input bit toggle,
+  inout logic [31:0] data[$],output int unsigned response_pid);
+  logic [31:0] info[$],bytes[$];
+  int unsigned status;
+  response_pid=0;
+  if(!(token inside {1,9,13})) return;
+  host_packet(token,addr,ep,0,{});
+  if(token!=9) host_packet(toggle?11:3,0,0,0,data);
+  capture_frame(bytes,info,status);
+  if(status || !info.size()) return;
+  response_pid=info[0];
+  if(token==9 && (response_pid inside {3,11})) begin
+    repeat(2) tick(); host_packet(2,0,0,0,{});
+    if(response_pid==(toggle?11:3)) data=bytes; else response_pid=0;
+  end
+endtask
+task automatic control_request(input int unsigned addr,input bit [63:0] setup_bytes,
+  input int unsigned max_packet,inout logic [31:0] data[$],output bit ok);
+  logic [31:0] payload[$];
+  int unsigned pid,n;
+  bit toggle;
+  ok=0; toggle=1; n=setup_bytes[63:48];
+  if(!max_packet || (!setup_bytes[7] && n>data.size())) return;
+  for(int i=0;i<8;i++) payload.push_back(setup_bytes[8*i+:8]);
+  host_transaction(13,addr,0,0,payload,pid); if(pid!=2) return;
+  if(setup_bytes[7]) data.delete();
+  for(int j=0;j<n;j+=max_packet) begin
+    payload.delete();
+    if(setup_bytes[7]) begin
+      host_transaction(9,addr,0,toggle,payload,pid);
+      if(pid!=(toggle?11:3)) return;
+      foreach(payload[k]) if(data.size()<n) data.push_back(payload[k]);
+      if(payload.size()<max_packet) break;
+    end else begin
+      for(int k=j;k<n && k<j+max_packet;k++) payload.push_back(data[k]);
+      host_transaction(1,addr,0,toggle,payload,pid); if(pid!=2) return;
+    end
+    toggle=!toggle;
+  end
+  payload.delete();
+  if(setup_bytes[7] && n) begin host_transaction(1,addr,0,1,payload,pid); ok=pid==2; end
+  else begin host_transaction(9,addr,0,1,payload,pid); ok=pid==11 && payload.size()==0; end
+endtask

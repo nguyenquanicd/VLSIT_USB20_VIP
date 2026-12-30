@@ -4,6 +4,7 @@
 hdl/usb20_chk_pkg.sv
 hdl/usb20_checker.sv
 hdl/usb20_if.sv
+hdl/usb20_responder_if.sv
 uvm/usb20_vip_pkg.sv
 selftest/tests/usb20_item_test.sv
 +incdir+selftest

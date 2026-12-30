@@ -1,0 +1,32 @@
+# USB 2.0 responder
+
+Full-speed endpoint responder with SETUP decoding, descriptor reads, deferred address assignment, configuration and endpoint queues. Digital high-speed chirp stimulus.
+
+## Connection
+
+Compile sim/usb20_vip.f with UVM. Use usb20_responder_if on the peer side and connect external pins by name. clk is the reference clock and rst_n is asynchronous active low. The usb20_responder component in usb20_vip_pkg is a separate active component. Do not attach another active driver to its outputs. For non-default interface parameters, call serve directly from the testbench instead of using the default-width component.
+
+~~~systemverilog
+// In the build phase of an environment that owns a virtual interface named bus
+uvm_config_db #(virtual usb20_responder_if)::set(this,"peer","vif",bus);
+peer = usb20_vip_pkg::usb20_responder::type_id::create("peer",this);
+~~~
+
+Declare peer as usb20_vip_pkg::usb20_responder. The enclosing test owns phase objections. In UVM, subscribe to peer.observed. In direct mode, fork bus.serve() once and consume bus.requests directly. Do not use both consumers concurrently.
+
+## Response policy
+
+Use usb20_responder_pkg::packet for exchanges. The fields data, mask and side are 32-bit queues. Transfer ownership after posting. The default next_reply policy consumes a preloaded bus.replies entry or returns an empty zero-delay packet. Set blocking_reply only when a policy is ready to supply packets before their deadline. Missing data reads as zero. A reset cancels the in-flight task. Queue contents persist across reset so the testbench must remove stale policy entries before deassertion.
+
+Populate descriptors[(type<<8)|index] and in_queue[endpoint] with byte packets. Use the external rst_n for bus reset. Pre-segment endpoint payloads. Chirp is a digital timing helper, called outside service. Missing host ACK requires reset if no later packet arrives.
+
+## Limits
+
+No high-speed payload PHY, analog signaling, isochronous bandwidth allocator or complete USB class stack. This source has no qualification evidence. It is stimulus and observation infrastructure. An external independent RTL implementation remains necessary for qualification.
+
+
+## Companion API
+
+Use host_packet with PID 5 and an externally scheduled frame number. host_transaction handles one IN, OUT or SETUP transaction. control_request packs setup bytes in wire order starting at the low byte. Issue GET_DESCRIPTOR, SET_ADDRESS and SET_CONFIGURATION through this API. Bound response time externally.
+
+Use standalone interface tasks only with the corresponding driver quiescent, reset released and an external timeout. Do not run a second service loop on the same pins.

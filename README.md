@@ -2,7 +2,7 @@
 
 **Development preview · NOT_RUN · no approved gates**
 
-Full-speed DATA0/1/2 and MDATA with CRC16, zero-length payloads, SOF, token and handshake PIDs, digital reset, full-speed packet receive with NRZI decoding, bit unstuffing, PID complement and CRC checks. Deferred scope includes No high-speed negotiation, endpoint scheduling, analog PHY or enumeration.
+Full-speed DATA0/1/2 and MDATA with CRC16, zero-length payloads, SOF, token and handshake PIDs, digital reset, full-speed packet receive with NRZI decoding, bit unstuffing, PID complement and CRC checks. See [current limits](spec/responder.md).
 
 [Draft contract](spec/usb20_vip_spec.md) · [Interface and transfer task](hdl/usb20_if.sv) · [Active example](examples/quickstart/usb20_quickstart.sv) · [Passive example](examples/passive/usb20_passive.sv)
 
@@ -22,3 +22,13 @@ The preview configuration documents the source interface. It has not been approv
 ## Frame capture
 
 Set transaction.capture to 1. It takes priority over extended_mode. Start in J idle. Sample the resolved input pair once per bit at the bit center. Responses return the PID nibble. Words hold payload bytes or one 11-bit token field. A separate peer must generate any handshake.
+
+
+## Responder extension
+
+Full-speed endpoint responder with SETUP decoding, descriptor reads, deferred address assignment, configuration and endpoint queues. Digital high-speed chirp stimulus. [Integration and limitations](spec/responder.md). Verification deferred.
+
+
+Use host_packet with PID 5 and an externally scheduled frame number. host_transaction handles one IN, OUT or SETUP transaction. control_request packs setup bytes in wire order starting at the low byte. Issue GET_DESCRIPTOR, SET_ADDRESS and SET_CONFIGURATION through this API. Bound response time externally.
+
+**Current limits** — High-speed packet PHY, automatic chirp recognition, full enumeration policy and periodic bandwidth scheduling remain open.

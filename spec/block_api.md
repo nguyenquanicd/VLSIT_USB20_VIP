@@ -16,9 +16,16 @@ One payload byte per entry for data PIDs. Token and SOF use scalar fields. PID i
 
 Status 0 indicates task completion, 1 rejects an invalid option or length, 2 reports a bus or frame error, 3 reports busy or arbitration loss, and 4 reports reset or watchdog expiry. Inspect responses and words after the sequence finishes. A partial result following reset is invalid. Increase cfg.max_cycles for long transfers.
 
-Deferred scope — No high-speed negotiation, endpoint scheduling, analog PHY or enumeration. This is an unqualified source extension. Pin samples are available through monitor.samples. They do not constitute a protocol decoder or compliance evidence.
+The initial single-role scope is extended below. This is an unqualified source extension. Pin samples are available through monitor.samples. They do not constitute a protocol decoder or compliance evidence.
 
 
 ## Frame capture
 
 Set transaction.capture to 1. It takes priority over extended_mode. Start in J idle. Sample the resolved input pair once per bit at the bit center. Responses return the PID nibble. Words hold payload bytes or one 11-bit token field. A separate peer must generate any handshake.
+
+
+## Updated scope
+
+Full-speed endpoints, descriptor and control transfers, SOF scheduling and chirp stimulus. Use host_packet with PID 5 and an externally scheduled frame number. host_transaction handles one IN, OUT or SETUP transaction. control_request packs setup bytes in wire order starting at the low byte. Issue GET_DESCRIPTOR, SET_ADDRESS and SET_CONFIGURATION through this API. Bound response time externally.
+
+High-speed packet PHY, automatic chirp recognition, full enumeration policy and periodic bandwidth scheduling remain open. See [responder usage](responder.md).

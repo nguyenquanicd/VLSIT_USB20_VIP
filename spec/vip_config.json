@@ -3,7 +3,7 @@
   "tag": "usb20",
   "protocol": "USB 2.0",
   "scope": "Full-speed DATA0/1/2 and MDATA with CRC16, zero-length payloads, SOF, token and handshake PIDs, digital reset, full-speed packet receive with NRZI decoding, bit unstuffing, PID complement and CRC checks",
-  "deferred": "No high-speed negotiation, endpoint scheduling, analog PHY or enumeration",
+  "deferred": "High-speed packet PHY, automatic chirp recognition, full enumeration policy and periodic bandwidth scheduling remain open.",
   "outputs": {
     "dp_out": 1,
     "dm_out": 1,
@@ -30,5 +30,7 @@
     "opt_frame_number": "0",
     "opt_reset_bits": "0"
   },
-  "capture": "Start in J idle. Sample the resolved input pair once per bit at the bit center. Responses return the PID nibble. Words hold payload bytes or one 11-bit token field. A separate peer must generate any handshake."
+  "capture": "Start in J idle. Sample the resolved input pair once per bit at the bit center. Responses return the PID nibble. Words hold payload bytes or one 11-bit token field. A separate peer must generate any handshake.",
+  "responder": "Full-speed endpoint responder with SETUP decoding, descriptor reads, deferred address assignment, configuration and endpoint queues. Digital high-speed chirp stimulus",
+  "role_extension": "Full-speed endpoints, descriptor and control transfers, SOF scheduling and chirp stimulus"
 }
