@@ -18,15 +18,19 @@ Declare peer as usb20_vip_pkg::usb20_responder. The enclosing test owns phase ob
 
 Use usb20_responder_pkg::packet for exchanges. The fields data, mask and side are 32-bit queues. Transfer ownership after posting. The default next_reply policy consumes a preloaded bus.replies entry or returns an empty zero-delay packet. Set blocking_reply only when a policy is ready to supply packets before their deadline. Missing data reads as zero. A reset cancels the in-flight task. Queue contents persist across reset so the testbench must remove stale policy entries before deassertion.
 
-Populate descriptors[(type<<8)|index] and in_queue[endpoint] with byte packets. Use the external rst_n for bus reset. Pre-segment endpoint payloads. Chirp is a digital timing helper, called outside service. Missing host ACK requires reset if no later packet arrives.
+Populate descriptors[(type<<8)|index] and in_queue[endpoint] with byte packets. Use the external rst_n for bus reset. Pre-segment endpoint payloads. Call chirp outside service. The IN handshake wait is bounded by host_ack_timeout.
 
 ## Limits
 
-No high-speed payload PHY, analog signaling, isochronous bandwidth allocator or complete USB class stack. This source has no qualification evidence. It is stimulus and observation infrastructure. An external independent RTL implementation remains necessary for qualification.
-
+Direct-link digital FS/HS. Set deadlines and transaction cost in the harness. No hub split transactions, device class drivers or electrical compliance measurements. See [extension API](extensions.md) for details. No qualification results.
 
 ## Companion API
 
 Use host_packet with PID 5 and an externally scheduled frame number. host_transaction handles one IN, OUT or SETUP transaction. control_request packs setup bytes in wire order starting at the low byte. Issue GET_DESCRIPTOR, SET_ADDRESS and SET_CONFIGURATION through this API. Bound response time externally.
 
 Use standalone interface tasks only with the corresponding driver quiescent, reset released and an external timeout. Do not run a second service loop on the same pins.
+
+
+## Extended profile
+
+[HS packet timing, chirp detection, device enumeration and periodic endpoint scheduler](extensions.md). The extended profile documents optional modes beyond the baseline above. Verification is deferred.

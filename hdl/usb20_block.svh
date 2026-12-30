@@ -20,9 +20,9 @@ task automatic transfer_block(
   end
   if(pid>15 || addr>127 || ep>15 || frame_number>2047) begin status=1; return; end
   if(pid inside {1,9,13,2,10,14}) begin transfer(pid[3:0],addr[6:0],ep[3:0],tmp); return; end
-  if(!(pid inside {3,11,7,15,5}) || words.size()>1023) begin status=1; return; end
+  if(!(pid inside {3,11,7,15,5}) || words.size()>(high_speed?1024:1023)) begin status=1; return; end
   oe=1; dp_out=1; dm_out=0; ones=0;
-  repeat(7) emit_bit(0); emit_bit(1);
+  repeat(high_speed?31:7) emit_bit(0); emit_bit(1);
   b={~pid[3:0],pid[3:0]};
   for(int i=0;i<8;i++) emit_bit(b[i]);
   if(pid==5) begin
@@ -40,7 +40,7 @@ task automatic transfer_block(
     end
     for(int i=0;i<16;i++) emit_bit(!crc[i]);
   end
-  dp_out=0; dm_out=0; repeat(2) tick(); dp_out=1; tick(); oe=0;
+  finish_packet(pid==5);
   end
 endtask
 
@@ -56,6 +56,35 @@ task automatic capture_frame(
   logic [15:0] crc;
   int run_len,n;
   status=0; words.delete(); responses.delete(); oe=0;
+  if(high_speed) begin
+    logic raw[$];
+    int sync_bits,eop;
+    while({dp_in,dm_in}!==2'b00) tick();
+    while({dp_in,dm_in}===2'b00) tick();
+    last_dp=1;
+    while({dp_in,dm_in}!==2'b00) begin
+      if($isunknown({dp_in,dm_in}) || dp_in==dm_in || raw.size()>9800) begin status=2; return; end
+      raw.push_back(dp_in==last_dp); last_dp=dp_in;
+      tick();
+    end
+    sync_bits=0;
+    while(sync_bits<raw.size() && !raw[sync_bits]) sync_bits++;
+    if(sync_bits<11 || sync_bits>31 || raw.size()<sync_bits+17) begin status=2; return; end
+    eop=1;
+    while(eop<raw.size() && raw[raw.size()-eop]) eop++;
+    if(eop!=8 && eop!=40) begin status=2; return; end
+    repeat(7) stream.push_back(0);
+    run_len=0;
+    for(int i=sync_bits;i<raw.size()-eop;i++) begin
+      if(run_len==6) begin
+        if(raw[i]) begin status=2; return; end
+        run_len=0;
+      end else begin
+        stream.push_back(raw[i]); run_len=raw[i]?run_len+1:0;
+      end
+    end
+    if(stream.size()<16 || ({stream[11],stream[10],stream[9],stream[8]}==5)!=(eop==40)) status=2;
+  end else begin
   while({dp_in,dm_in}!==2'b10) tick();
   while({dp_in,dm_in}===2'b10) tick();
   last_dp=1; run_len=0;
@@ -72,6 +101,7 @@ task automatic capture_frame(
   end
   tick(); if({dp_in,dm_in}!==2'b00) status=2;
   tick(); if({dp_in,dm_in}!==2'b10) status=2;
+  end
   n=stream.size();
   if(run_len==6 || n<16 || n%8) begin status=2; return; end
   for(int j=0;j<8;j++) b[j]=stream[j];
@@ -81,7 +111,7 @@ task automatic capture_frame(
   responses.push_back(b[3:0]);
   case(b[1:0])
     3: begin
-      if(n<32 || n>8216) begin status=2; return; end
+      if(n<32 || n>(high_speed?8224:8216)) begin status=2; return; end
       crc='1;
       for(int i=16;i<n-16;i++) begin
         mix=crc[0]^stream[i]; crc>>=1; if(mix) crc^=16'ha001;
@@ -154,4 +184,110 @@ task automatic control_request(input int unsigned addr,input bit [63:0] setup_by
   payload.delete();
   if(setup_bytes[7] && n) begin host_transaction(1,addr,0,1,payload,pid); ok=pid==2; end
   else begin host_transaction(9,addr,0,1,payload,pid); ok=pid==11 && payload.size()==0; end
+endtask
+
+
+// Decode chirp durations using a reference clock selected by the integration.
+task automatic detect_chirps(input int unsigned min_ticks,max_ticks,timeout_ticks,output bit locked);
+  int unsigned duration,good;
+  bit expect_k;
+  locked=0; good=0; duration=0; expect_k=1;
+  repeat(timeout_ticks) begin
+    tick();
+    if({dp_in,dm_in}===(expect_k?2'b01:2'b10)) duration++;
+    else begin
+      if(duration>=min_ticks && duration<=max_ticks) begin
+        good++; expect_k=!expect_k;
+        if(good==6) begin locked=1; high_speed=1; return; end
+      end else begin good=0; expect_k=1; end
+      duration=({dp_in,dm_in}===(expect_k?2'b01:2'b10))?1:0;
+    end
+  end
+endtask
+
+task automatic enumerate_device(input bit [6:0] new_addr, input int unsigned recovery_ticks,
+  output logic [31:0] device_desc[$],config_desc[$], output bit success);
+  logic [31:0] bufq[$];
+  bit ok;
+  int mps,n;
+  success=0; device_desc.delete(); config_desc.delete();
+  if(!new_addr) return;
+  control_request(0,64'h0008_0000_0100_0680,8,bufq,ok);
+  if(!ok || bufq.size()!=8 || bufq[1]!=1) return;
+  mps=bufq[7]; if(!(mps inside {8,16,32,64})) return;
+  control_request(0,{32'b0,9'b0,new_addr,16'h0500},mps,bufq,ok);
+  if(!ok) return;
+  repeat(recovery_ticks) tick();
+  control_request(new_addr,64'h0012_0000_0100_0680,mps,device_desc,ok);
+  if(!ok || device_desc.size()!=18 || device_desc[1]!=1) return;
+  control_request(new_addr,64'h0009_0000_0200_0680,mps,bufq,ok);
+  if(!ok || bufq.size()!=9 || bufq[1]!=2) return;
+  n=bufq[2]+256*bufq[3]; if(n<9 || !bufq[5]) return;
+  control_request(new_addr,{n[15:0],48'h0000_0200_0680},mps,config_desc,ok);
+  if(!ok || config_desc.size()!=n) return;
+  control_request(new_addr,{32'b0,8'b0,config_desc[5][7:0],16'h0900},mps,bufq,success);
+endtask
+
+// Period and phase are in frames (FS) or microframes (HS). One descriptor per periodic endpoint.
+typedef struct {
+  int unsigned addr,ep,period,phase,cost_ticks;
+  bit read_dir,iso,toggle;
+  logic [31:0] bytes[$];
+  int unsigned response,missed;
+} periodic_ep;
+task automatic run_periodic(inout periodic_ep schedule[$],input int unsigned frames,ticks_per_slot);
+  int ticks,slot_number;
+  logic [31:0] info[$];
+  int unsigned rc;
+  for(int frame=0;frame<frames;frame++) begin
+    ticks=0; slot_number=high_speed?frame/8:frame;
+    fork
+      begin
+        repeat(ticks_per_slot) begin tick(); ticks++; end
+      end
+      begin
+        host_packet(5,0,0,slot_number%2048,{});
+        foreach(schedule[j]) begin
+          if(!schedule[j].period) continue;
+          if(frame%schedule[j].period!=schedule[j].phase) continue;
+          if(ticks+schedule[j].cost_ticks>ticks_per_slot) begin schedule[j].missed++; continue; end
+          if(schedule[j].iso) begin
+            host_packet(schedule[j].read_dir?9:1,schedule[j].addr,schedule[j].ep,0,{});
+            if(schedule[j].read_dir) begin
+              capture_frame(schedule[j].bytes,info,rc);
+              schedule[j].response=rc||!info.size()?0:info[0];
+            end else begin host_packet(3,0,0,0,schedule[j].bytes); schedule[j].response=3; end
+          end else begin
+            host_transaction(schedule[j].read_dir?9:1,schedule[j].addr,schedule[j].ep,
+              schedule[j].toggle,schedule[j].bytes,schedule[j].response);
+            if(schedule[j].response inside {2,3,11}) schedule[j].toggle=!schedule[j].toggle;
+          end
+        end
+      end
+    join
+  end
+endtask
+
+
+// Clock units are selected by the harness before entering normal packet traffic.
+task automatic host_negotiate(input int unsigned min_k,timeout_ticks,chirp_ticks,pairs,
+                              output bit success);
+  int unsigned low_k;
+  success=0; low_k=0; high_speed=0;
+  repeat(timeout_ticks) begin
+    tick();
+    if({dp_in,dm_in}===2'b01) low_k++;
+    else begin
+      if(low_k>=min_k && pairs>=3) begin
+        oe=1;
+        repeat(pairs) begin
+          dp_out=0; dm_out=1; repeat(chirp_ticks) tick();
+          dp_out=1; dm_out=0; repeat(chirp_ticks) tick();
+        end
+        dp_out=0; dm_out=0; oe=0; success=1; high_speed=1;
+        return;
+      end
+      low_k=0;
+    end
+  end
 endtask

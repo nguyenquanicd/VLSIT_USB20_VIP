@@ -31,4 +31,9 @@ Full-speed endpoint responder with SETUP decoding, descriptor reads, deferred ad
 
 Use host_packet with PID 5 and an externally scheduled frame number. host_transaction handles one IN, OUT or SETUP transaction. control_request packs setup bytes in wire order starting at the low byte. Issue GET_DESCRIPTOR, SET_ADDRESS and SET_CONFIGURATION through this API. Bound response time externally.
 
-**Current limits** — High-speed packet PHY, automatic chirp recognition, full enumeration policy and periodic bandwidth scheduling remain open.
+**Current limits** — Direct-link digital FS/HS. Set deadlines and transaction cost in the harness. No hub split transactions, device class drivers or electrical compliance measurements.
+
+
+## Extended profile
+
+[HS packet timing, chirp detection, device enumeration and periodic endpoint scheduler](spec/extensions.md). The extended profile documents optional modes beyond the baseline above. Verification is deferred.

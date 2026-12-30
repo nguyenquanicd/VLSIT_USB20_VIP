@@ -10,6 +10,16 @@ interface usb20_if(input logic clk, rst_n);
   modport peer(input dp_out, dm_out, oe, output dp_in, dm_in);
   task automatic tick(); @(negedge clk); endtask
   task automatic sample_edge(); @(posedge clk); endtask
+  bit high_speed=0;
+  task automatic finish_packet(input bit sof);
+    if(high_speed) begin
+      dp_out=!dp_out; dm_out=!dp_out; repeat(sof?40:8) tick();
+      dp_out=0; dm_out=0;
+    end else begin
+      dp_out=0; dm_out=0; repeat(2) tick(); dp_out=1; tick();
+    end
+    oe=0;
+  endtask
   int ones;
   task automatic emit_bit(input bit v);
     if(!v) dp_out=!dp_out;
@@ -33,7 +43,7 @@ interface usb20_if(input logic clk, rst_n);
     if(!(pid inside {4'h2,4'ha,4'he,4'h1,4'h9,4'hd})) $fatal(1,"Unsupported PID");
     token={ep,addr}; pid_byte={~pid,pid}; crc=31;
     oe=1; dp_out=1; dm_out=0; ones=0;
-    repeat(7) emit_bit(0); emit_bit(1);
+    repeat(high_speed?31:7) emit_bit(0); emit_bit(1);
     for(int i=0;i<8;i++) emit_bit(pid_byte[i]);
     if(pid[1:0]==1) begin
       for(int i=0;i<11;i++) begin
@@ -42,7 +52,7 @@ interface usb20_if(input logic clk, rst_n);
       end
       for(int i=0;i<5;i++) emit_bit(!crc[i]);
     end
-    dp_out=0; dm_out=0; repeat(2) tick(); dp_out=1; tick(); oe=0;
+    finish_packet(pid==5);
   endtask
   clocking mon @(posedge clk);
     default input #1step;

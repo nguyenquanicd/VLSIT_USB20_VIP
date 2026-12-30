@@ -36,6 +36,7 @@ interface usb20_responder_if  (
   endtask
 
   usb20_if link(clk,rst_n);
+  bit high_speed=0;
   assign link.dp_in=dp_in;
   assign link.dm_in=dm_in;
   assign dp_out=link.dp_out;
@@ -46,6 +47,8 @@ interface usb20_responder_if  (
   int unsigned max_packet=64,device_address,configuration,frame_number;
   int pending_address;
   bit [15:0] in_toggle,out_toggle,stalled;
+  bit [15:0] iso_in=0,iso_out=0;
+  int unsigned host_ack_timeout=4096;
   task automatic send_packet(input int pid,input logic [31:0] bytes[$]);
     logic [31:0] unused[$],resp[$];
     int unsigned status;
@@ -69,6 +72,7 @@ interface usb20_responder_if  (
     packet q,r;
     logic [31:0] payload[$],info[$];
     int unsigned rc,ep,pid;
+    link.high_speed=high_speed;
     link.capture_frame(payload,info,rc);
     if(rc || !info.size() || !payload.size()) return;
     pid=info[0]; ep=payload[0][10:7];
@@ -83,11 +87,22 @@ interface usb20_responder_if  (
         payload.delete(); n=control.size()<max_packet?control.size():max_packet;
         for(int i=0;i<n;i++) payload.push_back(control[i]);
       end else begin
-        if(!in_queue[ep].size()) begin send_packet(10,{}); return; end
+        if(!in_queue[ep].size()) begin
+          if(iso_in[ep]) send_packet(3,{}); else send_packet(10,{});
+          return;
+        end
         payload=in_queue[ep][0].data;
       end
+      if(ep!=0 && iso_in[ep]) begin
+        send_packet(3,payload); void'(in_queue[ep].pop_front()); return;
+      end
       send_packet(in_toggle[ep]?11:3,payload);
-      link.capture_frame(payload,info,rc);
+      rc=1;
+      fork
+        link.capture_frame(payload,info,rc);
+        repeat(host_ack_timeout) link.tick();
+      join_any
+      disable fork;
       if(!rc && info.size() && info[0]==2) begin
         in_toggle[ep]=!in_toggle[ep];
         if(ep==0) begin
@@ -98,6 +113,9 @@ interface usb20_responder_if  (
     end else begin
       link.capture_frame(payload,info,rc);
       if(rc || !info.size() || !(info[0] inside {3,11})) return;
+      if(ep!=0 && iso_out[ep] && pid==1) begin
+        q.data=payload; requests.put(q); return;
+      end
       if(pid==13) begin
         if(ep || payload.size()!=8 || info[0]!=3) return;
         in_toggle[0]=1; out_toggle[0]=1; stalled[0]=0; control.delete(); pending_address=-1;
