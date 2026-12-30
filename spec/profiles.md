@@ -6,7 +6,7 @@ Call split_phase separately for start and complete in scheduled microframes. Ret
 
 ## Integration
 
-Reserve the endpoint window and SOF timing in the host schedule. Avoid collisions across hubs and endpoints. Physical compliance needs calibrated measurements. See [USB 2.0 split transactions](https://www.usb.org/document-library/usb-20-specification).
+The scheduler owns the link. Reserve enough bandwidth and use the correct HS bit tick. Oversubscribed endpoints report missed reservations. See [USB 2.0 split transactions](https://www.usb.org/document-library/usb-20-specification).
 
 Use sim/usb20_vip.f from the VIP root with the UVM library available. Instantiate optional interfaces explicitly. Assign one owner per driven signal and provide reset and a testbench timeout.
 
@@ -26,3 +26,8 @@ Design reference — USB 2.0 chapters 7–9. Runtime qualification is NOT_RUN. S
 ## Periodic interrupt and isochronous hub splits
 
 See the [advanced mode API and configuration](modes.md). Runtime qualification is deferred.
+
+
+## SOF scheduling with multiple periodic hub routes
+
+See the [combined mode API](combinations.md). Runtime qualification is deferred.

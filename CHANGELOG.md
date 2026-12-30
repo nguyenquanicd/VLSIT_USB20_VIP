@@ -25,3 +25,8 @@ See the [profile API and configuration](spec/profiles.md). Runtime qualification
 ## Periodic interrupt and isochronous hub splits
 
 See the [advanced mode API and configuration](spec/modes.md). Runtime qualification is deferred.
+
+
+## SOF scheduling with multiple periodic hub routes
+
+See the [combined mode API](spec/combinations.md). Runtime qualification is deferred.

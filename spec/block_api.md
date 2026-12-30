@@ -28,7 +28,7 @@ Set transaction.capture to 1. It takes priority over extended_mode. Start in J i
 
 Full-speed endpoints, descriptor and control transfers, SOF scheduling and chirp stimulus. Use host_packet with PID 5 and an externally scheduled frame number. host_transaction handles one IN, OUT or SETUP transaction. control_request packs setup bytes in wire order starting at the low byte. Issue GET_DESCRIPTOR, SET_ADDRESS and SET_CONFIGURATION through this API. Bound response time externally.
 
-Reserve the endpoint window and SOF timing in the host schedule. Avoid collisions across hubs and endpoints. Physical compliance needs calibrated measurements. See [USB 2.0 split transactions](https://www.usb.org/document-library/usb-20-specification). See [responder usage](responder.md).
+The scheduler owns the link. Reserve enough bandwidth and use the correct HS bit tick. Oversubscribed endpoints report missed reservations. See [USB 2.0 split transactions](https://www.usb.org/document-library/usb-20-specification). See [responder usage](responder.md).
 
 
 ## Extended profile
@@ -44,3 +44,8 @@ See the [profile API and configuration](profiles.md). Runtime qualification is d
 ## Periodic interrupt and isochronous hub splits
 
 See the [advanced mode API and configuration](modes.md). Runtime qualification is deferred.
+
+
+## SOF scheduling with multiple periodic hub routes
+
+See the [combined mode API](combinations.md). Runtime qualification is deferred.

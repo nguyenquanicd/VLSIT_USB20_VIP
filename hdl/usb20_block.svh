@@ -429,3 +429,107 @@ task automatic periodic_split(input bit[6:0] hub,port_no,addr,input bit[3:0] ep,
   end join
   if(!done) begin oe=0; result=0; end
 endtask
+
+
+// One exclusive bus scheduler. Reserve each split chain, including its retries,
+// before issuing the first token. An unoccupied microframe still receives SOF.
+typedef struct {
+  bit [6:0] hub,port_no,addr;
+  bit [3:0] ep;
+  bit iso,rd,slow,toggle;
+  int unsigned period,phase,attempts,missed,result;
+  logic [31:0] payload[$];
+} reservation_t;
+task automatic split_calendar(inout reservation_t entries[$],input int unsigned frames,
+    input int unsigned first_frame,slot_ticks,output int status);
+  int owner[],step[],reserved;
+  bit finished[];
+  logic [31:0] collected[$];
+  int unsigned ticks,rc;
+  bit done;
+  status=1;
+  if(!frames || !slot_ticks || !high_speed || frames>65536) return;
+  reserved=frames*8; owner=new[reserved]; step=new[reserved]; finished=new[entries.size()];
+  foreach(entries[i]) begin
+    int span;
+    if(!entries[i].period || entries[i].phase>=entries[i].period ||
+       !entries[i].hub || !entries[i].port_no || (entries[i].iso && entries[i].slow)) return;
+    if(entries[i].iso && !entries[i].rd) begin
+      if(entries[i].payload.size()>1023) return;
+      span=(entries[i].payload.size()+187)/188; if(!span) span=1;
+    end else begin
+      if(!entries[i].attempts || entries[i].attempts>8 ||
+         (!entries[i].rd && entries[i].payload.size()>(entries[i].slow?8:64))) return;
+      span=2+entries[i].attempts;
+    end
+    for(int f=0;f<frames;f++) if((first_frame+f)%entries[i].period==entries[i].phase) begin
+      int start;
+      start=8*f;
+      // Give earlier descriptors priority and never start a partial chain.
+      while(start<=8*f+5 && start+span<=reserved) begin
+        bit free_slot;
+        free_slot=1;
+        for(int k=0;k<span;k++) if(owner[start+k]) free_slot=0;
+        if(free_slot && (!entries[i].iso || entries[i].rd || start+span<=8*f+6)) break;
+        start++;
+      end
+      if(start>8*f+5 || start+span>reserved) begin entries[i].missed++; continue; end
+      for(int k=0;k<span;k++) begin owner[start+k]=i+1; step[start+k]=k; end
+    end
+  end
+  status=0;
+  for(int m=0;m<reserved;m++) begin
+    int i,k;
+    i=owner[m]-1; k=step[m]; ticks=0; done=0;
+    fork begin
+      fork
+        repeat(slot_ticks) begin tick(); ticks++; end
+        begin
+          host_packet(5,0,0,(first_frame+m/8)%2048,{});
+          if(i>=0) begin
+            reservation_t e;
+            logic [31:0] chunk[$],info[$];
+            e=entries[i];
+            if(!k) begin finished[i]=0; collected.delete(); entries[i].result=0; end
+            if(e.iso && !e.rd) begin
+              int offset;
+              offset=188*k;
+              for(int j=offset;j<offset+188 && j<e.payload.size();j++) chunk.push_back(e.payload[j]);
+              split_token(e.hub,e.port_no,0,!k,offset+chunk.size()==e.payload.size(),1);
+              host_packet(1,e.addr,e.ep,0,{}); host_packet(3,0,0,0,chunk);
+              entries[i].result=3;
+            end else if(!k) begin
+              split_token(e.hub,e.port_no,0,e.slow,0,e.iso?1:3);
+              host_packet(e.rd?9:1,e.addr,e.ep,0,{});
+              if(!e.rd) host_packet(e.toggle?11:3,0,0,0,e.payload);
+            end else if(k>=2 && !finished[i]) begin
+              int pid;
+              split_token(e.hub,e.port_no,1,e.slow,0,e.iso?1:3);
+              host_packet(e.rd?9:1,e.addr,e.ep,0,{});
+              capture_frame(chunk,info,rc);
+              pid=rc || !info.size()?0:info[0];
+              finished[i]=pid!=6;
+              if(e.rd && e.iso && (pid inside {3,15})) begin
+                if(chunk.size()>188 || collected.size()+chunk.size()>1023) pid=0;
+                else begin
+                  foreach(chunk[j]) collected.push_back(chunk[j]);
+                  if(pid==15) finished[i]=0;
+                  else entries[i].payload=collected;
+                end
+              end else if(!e.iso && ((e.rd && pid==(e.toggle?11:3)) || (!e.rd && pid==2))) begin
+                if(e.rd) entries[i].payload=chunk;
+                entries[i].toggle=!e.toggle;
+              end
+              entries[i].result=pid;
+              if(!finished[i] && k==e.attempts+1) entries[i].missed++;
+            end
+          end
+          done=1;
+          wait(ticks>=slot_ticks);
+        end
+      join_any
+      disable fork;
+    end join
+    if(!done) begin oe=0; status=2; return; end
+  end
+endtask

@@ -6,7 +6,7 @@ Use high_speed on both peers with one reference cycle per bit. detect_chirps rec
 
 ## Integration limits
 
-Reserve the endpoint window and SOF timing in the host schedule. Avoid collisions across hubs and endpoints. Physical compliance needs calibrated measurements. See [USB 2.0 split transactions](https://www.usb.org/document-library/usb-20-specification).
+The scheduler owns the link. Reserve enough bandwidth and use the correct HS bit tick. Oversubscribed endpoints report missed reservations. See [USB 2.0 split transactions](https://www.usb.org/document-library/usb-20-specification).
 
 Use the updated sim/usb20_vip.f from the repository root with UVM compiled first. Additional standalone interfaces and modules require explicit instantiation. The default UVM agent does not automatically enable them. Run standalone tasks only while their pins have no other active driver. Provide external reset and timeout handling.
 
@@ -29,3 +29,8 @@ See the [profile API and configuration](profiles.md). Runtime qualification is d
 ## Periodic interrupt and isochronous hub splits
 
 See the [advanced mode API and configuration](modes.md). Runtime qualification is deferred.
+
+
+## SOF scheduling with multiple periodic hub routes
+
+See the [combined mode API](combinations.md). Runtime qualification is deferred.

@@ -1,0 +1,21 @@
+# USB 2.0 · SOF scheduling with multiple periodic hub routes
+
+## Usage
+
+Fill reservation_t entries and call split_calendar(entries,frames,first_frame,slot_ticks,status). period and phase are in frames. attempts reserves completion microframes. Set missed to zero at initialization. The scheduler serializes entire chains in descriptor order, issues SOF every microframe, fragments ISO OUT, reassembles ISO IN and updates interrupt toggles on success. Inspect result and missed per endpoint. Status 2 indicates slot overrun.
+
+## Integration
+
+The scheduler owns the link. Reserve enough bandwidth and use the correct HS bit tick. Oversubscribed endpoints report missed reservations.
+
+Use sim/usb20_vip.f from the VIP root with the UVM library available. Instantiate optional interfaces explicitly. Assign one owner per driven signal and provide reset and a testbench timeout.
+
+## Implementation
+
+- [hdl/usb20_block.svh](../hdl/usb20_block.svh)
+
+See [advanced modes](modes.md), [profile API](profiles.md), [earlier extensions](extensions.md), [responder](responder.md) and [transfer tasks](block_api.md).
+
+## Status
+
+Design reference — USB 2.0 chapters 7–9. Runtime qualification is NOT_RUN. Stimulus policies cannot serve as independent RTL DUTs.
