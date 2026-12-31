@@ -321,12 +321,12 @@ endtask
 
 // Period and phase are in frames (FS) or microframes (HS). One descriptor per periodic endpoint.
 typedef usb20_service_types::periodic_ep periodic_ep;
-task automatic periodic_visit(inout periodic_ep schedule[$],input int unsigned frame,ticks_per_slot,
-                              ref int unsigned ticks);
+task automatic periodic_visit(inout periodic_ep schedule[$],input longint unsigned frame,input int unsigned ticks_per_slot,
+                              ref int unsigned ticks,input bit send_sof=1);
   int unsigned slot_number,rc;
   logic [31:0] info[$];
   slot_number=high_speed?frame/8:frame;
-  host_packet(5,0,0,slot_number%2048,{});
+  if(send_sof) host_packet(5,0,0,slot_number%2048,{});
   foreach(schedule[j]) begin
     if(!schedule[j].period) continue;
     if(frame%schedule[j].period!=schedule[j].phase) continue;
@@ -598,12 +598,56 @@ task automatic plan_splits(inout reservation_t entries[$],input bit movable[$],
   status=0;
 endtask
 
+// Exclusive split chains share one fragment buffer across consecutive slots.
+task automatic split_visit(inout reservation_t entries[$],input int i,k,
+    inout bit finished[],inout logic [31:0] collected[$]);
+  int unsigned rc;
+  if(i>=0) begin
+    reservation_t e;
+    logic [31:0] chunk[$],info[$];
+    e=entries[i];
+    if(!k) begin finished[i]=0; collected.delete(); entries[i].result=0; end
+    if(e.iso && !e.rd) begin
+      int offset;
+      offset=188*k;
+      for(int j=offset;j<offset+188 && j<e.payload.size();j++) chunk.push_back(e.payload[j]);
+      split_token(e.hub,e.port_no,0,!k,offset+chunk.size()==e.payload.size(),1);
+      host_packet(1,e.addr,e.ep,0,{}); host_packet(3,0,0,0,chunk);
+      entries[i].result=3;
+    end else if(!k) begin
+      split_token(e.hub,e.port_no,0,e.slow,0,e.iso?1:3);
+      host_packet(e.rd?9:1,e.addr,e.ep,0,{});
+      if(!e.rd) host_packet(e.toggle?11:3,0,0,0,e.payload);
+    end else if(k>=2 && !finished[i]) begin
+      int pid;
+      split_token(e.hub,e.port_no,1,e.slow,0,e.iso?1:3);
+      host_emit(e.rd?9:1,e.addr,e.ep,0,{});
+      capture_frame(chunk,info,rc);
+      pid=rc || !info.size()?0:info[0];
+      finished[i]=pid!=6;
+      if(e.rd && e.iso && (pid inside {3,15})) begin
+        if(chunk.size()>188 || collected.size()+chunk.size()>1023) pid=0;
+        else begin
+          foreach(chunk[j]) collected.push_back(chunk[j]);
+          if(pid==15) finished[i]=0;
+          else entries[i].payload=collected;
+        end
+      end else if(!e.iso && ((e.rd && pid==(e.toggle?11:3)) || (!e.rd && pid==2))) begin
+        if(e.rd) entries[i].payload=chunk;
+        entries[i].toggle=!e.toggle;
+      end
+      entries[i].result=pid;
+      if(!finished[i] && k==e.attempts+1) entries[i].missed++;
+    end
+  end
+endtask
+
 task automatic split_calendar(inout reservation_t entries[$],input int unsigned frames,
     input int unsigned first_frame,slot_ticks,output int status);
   int owner[],step[],reserved;
   bit finished[];
   logic [31:0] collected[$];
-  int unsigned ticks,rc;
+  int unsigned ticks;
   bit done;
   status=1;
   if(!frames || !slot_ticks || !high_speed || frames>65536) return;
@@ -623,44 +667,7 @@ task automatic split_calendar(inout reservation_t entries[$],input int unsigned 
         repeat(slot_ticks) begin tick(); ticks++; end
         begin
           host_packet(5,0,0,(first_frame+m/8)%2048,{});
-          if(i>=0) begin
-            reservation_t e;
-            logic [31:0] chunk[$],info[$];
-            e=entries[i];
-            if(!k) begin finished[i]=0; collected.delete(); entries[i].result=0; end
-            if(e.iso && !e.rd) begin
-              int offset;
-              offset=188*k;
-              for(int j=offset;j<offset+188 && j<e.payload.size();j++) chunk.push_back(e.payload[j]);
-              split_token(e.hub,e.port_no,0,!k,offset+chunk.size()==e.payload.size(),1);
-              host_packet(1,e.addr,e.ep,0,{}); host_packet(3,0,0,0,chunk);
-              entries[i].result=3;
-            end else if(!k) begin
-              split_token(e.hub,e.port_no,0,e.slow,0,e.iso?1:3);
-              host_packet(e.rd?9:1,e.addr,e.ep,0,{});
-              if(!e.rd) host_packet(e.toggle?11:3,0,0,0,e.payload);
-            end else if(k>=2 && !finished[i]) begin
-              int pid;
-              split_token(e.hub,e.port_no,1,e.slow,0,e.iso?1:3);
-              host_emit(e.rd?9:1,e.addr,e.ep,0,{});
-              capture_frame(chunk,info,rc);
-              pid=rc || !info.size()?0:info[0];
-              finished[i]=pid!=6;
-              if(e.rd && e.iso && (pid inside {3,15})) begin
-                if(chunk.size()>188 || collected.size()+chunk.size()>1023) pid=0;
-                else begin
-                  foreach(chunk[j]) collected.push_back(chunk[j]);
-                  if(pid==15) finished[i]=0;
-                  else entries[i].payload=collected;
-                end
-              end else if(!e.iso && ((e.rd && pid==(e.toggle?11:3)) || (!e.rd && pid==2))) begin
-                if(e.rd) entries[i].payload=chunk;
-                entries[i].toggle=!e.toggle;
-              end
-              entries[i].result=pid;
-              if(!finished[i] && k==e.attempts+1) entries[i].missed++;
-            end
-          end
+          split_visit(entries,i,k,finished,collected);
           done=1;
           wait(ticks>=slot_ticks);
         end
@@ -903,7 +910,8 @@ endtask
 
 // One pending transfer per directed pipe. Retry at the next round so a
 // NAKed endpoint cannot monopolize the link. Reuse the managed toggle table.
-task automatic bulk_dispatch(input bit calendar,inout periodic_ep schedule[$],
+task automatic dispatch_link(input bit use_hub,share_slots,input int unsigned first_frame,
+    inout reservation_t entries[$],output int unsigned overrun_slot,input bit calendar,inout periodic_ep schedule[$],
     input int unsigned frames,ticks_per_slot,output int unsigned slots_used[$],
     input bit [6:0] addresses[$],input bit [3:0] endpoints[$],
     input bit reads[$],input int unsigned sizes[$],lengths[$],input bit zlps[$],
@@ -915,12 +923,32 @@ task automatic bulk_dispatch(input bit calendar,inout periodic_ep schedule[$],
   int unsigned count,remaining;
   longint unsigned total,attempt_limit;
   int unsigned slot,cursor,ticks;
+  int route_of[],route_step[];
+  bit finished[];
+  logic [31:0] collected[$];
+  overrun_slot='1;
   slots_used.delete(); slot=0; cursor=0;
   completed.delete(); packets.delete(); codes.delete(); toggles.delete();
   owners.delete(); history.delete(); status=1;
   count=addresses.size(); total=0; attempt_limit=0;
-  if(!count || endpoints.size()!=count || reads.size()!=count ||
+  if((!count && !use_hub) || endpoints.size()!=count || reads.size()!=count ||
      sizes.size()!=count || lengths.size()!=count || zlps.size()!=count) return;
+  if(use_hub) begin
+    if(!calendar || !high_speed || !frames || frames>524288 || frames%8 ||
+       !ticks_per_slot || !entries.size()) return;
+    route_of=new[frames]; route_step=new[frames]; finished=new[entries.size()];
+    foreach(entries[j]) begin
+      bulk_key_t key;
+      split_starts_t starts;
+      key={entries[j].addr,entries[j].ep,entries[j].rd};
+      if(!entries[j].ep || seen.exists(key) || !split_span(entries[j])) return;
+      seen[key]=1;
+      if(place_splits(j,split_span(entries[j]),entries[j].iso && !entries[j].rd,
+         first_frame,entries[j].period,entries[j].phase,1,route_of,route_step,starts)) begin
+        status=101; return;
+      end
+    end
+  end
   if(calendar) begin
     if(!frames || !ticks_per_slot) return;
     foreach(schedule[j]) begin
@@ -958,51 +986,75 @@ task automatic bulk_dispatch(input bit calendar,inout periodic_ep schedule[$],
     toggles.push_back(0); pending.push_back(1); failed.push_back(0);
   end
   while(calendar ? slot<frames : remaining!=0) begin
-    bit retry_due;
+    bit retry_due,slot_done,allow_direct;
+    longint unsigned absolute_slot;
     int unsigned first;
+    slot_done=0; allow_direct=1;
+    absolute_slot=64'(first_frame)*8+slot;
     retry_due=0; ticks=0; first=cursor;
-    fork
-      begin
-        if(calendar) repeat(ticks_per_slot) begin tick(); ticks++; end
-      end
-      begin
-        if(calendar) periodic_visit(schedule,slot,ticks_per_slot,ticks);
-        for(int unsigned k=0;k<count;k++) begin
-          int unsigned i;
-          logic [31:0] data_q[$],events[$];
-          int unsigned n,done,accepted,rc;
-          bit next_toggle;
-          longint unsigned cost;
-          i=(first+k)%count;
-          if(!pending[i]) continue;
-          cost=transaction_cost(sizes[i]);
-          if(high_speed && !reads[i]) cost+=transaction_cost(0);
-          if(calendar && ticks+cost>ticks_per_slot) continue;
-          cursor=(i+1)%count;
-          n=lengths[i]-completed[i];
-          if(n>sizes[i]) n=sizes[i];
-          if(!reads[i]) for(int j=0;j<n;j++)
-            data_q.push_back(bytes[offsets[i]+completed[i]+j]);
-          bulk_transfer(reads[i],addresses[i],endpoints[i],sizes[i],n,0,0,0,
-                        data_q,done,accepted,rc,next_toggle,events);
-          foreach(events[k]) begin if(calendar) slots_used.push_back(slot); owners.push_back(i); history.push_back(events[k]); end
-          toggles[i]=next_toggle;
-          if(reads[i]) for(int j=0;j<done;j++)
-            bytes[offsets[i]+completed[i]+j]=data_q[j];
-          completed[i]+=done; packets[i]+=accepted;
-          if(rc==3 && failed[i]<retries) begin
-            failed[i]++; retry_due=1; continue;
-          end
-          if(!rc) begin
-            failed[i]=0;
-            if(!n) zero[i]=0;
-            if(!(reads[i] && done<sizes[i]) && (completed[i]<lengths[i] || zero[i])) continue;
-          end
-          pending[i]=0; remaining--; codes[i]=rc;
-          if(rc && !status) status=rc;
+    fork begin
+      fork
+        begin
+          if(calendar) repeat(ticks_per_slot) begin tick(); ticks++; end
+          if(!use_hub) wait(slot_done);
         end
-      end
-    join
+        begin
+          if(use_hub) begin
+            host_packet(5,0,0,(absolute_slot/8)%2048,{});
+            if(route_of[slot]) begin
+              split_visit(entries,route_of[slot]-1,route_step[slot],finished,collected);
+              allow_direct=share_slots;
+            end
+          end
+          if(calendar && allow_direct)
+            periodic_visit(schedule,absolute_slot,ticks_per_slot,ticks,!use_hub);
+          else if(use_hub) foreach(schedule[j])
+            if(absolute_slot%schedule[j].period==schedule[j].phase) schedule[j].missed++;
+          for(int unsigned k=0;k<count && allow_direct;k++) begin
+            int unsigned i;
+            logic [31:0] data_q[$],events[$];
+            int unsigned n,done,accepted,rc;
+            bit next_toggle;
+            longint unsigned cost;
+            i=(first+k)%count;
+            if(!pending[i]) continue;
+            cost=transaction_cost(sizes[i]);
+            if(high_speed && !reads[i]) cost+=transaction_cost(0);
+            if(calendar && ticks+cost>ticks_per_slot) continue;
+            cursor=(i+1)%count;
+            n=lengths[i]-completed[i];
+            if(n>sizes[i]) n=sizes[i];
+            if(!reads[i]) for(int j=0;j<n;j++)
+              data_q.push_back(bytes[offsets[i]+completed[i]+j]);
+            bulk_transfer(reads[i],addresses[i],endpoints[i],sizes[i],n,0,0,0,
+                          data_q,done,accepted,rc,next_toggle,events);
+            foreach(events[k]) begin if(calendar) slots_used.push_back(slot); owners.push_back(i); history.push_back(events[k]); end
+            toggles[i]=next_toggle;
+            if(reads[i]) for(int j=0;j<done;j++)
+              bytes[offsets[i]+completed[i]+j]=data_q[j];
+            completed[i]+=done; packets[i]+=accepted;
+            if(rc==3 && failed[i]<retries) begin
+              failed[i]++; retry_due=1; continue;
+            end
+            if(!rc) begin
+              failed[i]=0;
+              if(!n) zero[i]=0;
+              if(!(reads[i] && done<sizes[i]) && (completed[i]<lengths[i] || zero[i])) continue;
+            end
+            pending[i]=0; remaining--; codes[i]=rc;
+            if(rc && !status) status=rc;
+          end
+          slot_done=1;
+          if(calendar) wait(ticks>=ticks_per_slot);
+        end
+      join_any
+      disable fork;
+    end join
+    if(!slot_done) begin
+      oe=0; overrun_slot=slot; status=102;
+      foreach(pending[i]) if(pending[i]) codes[i]=102;
+      return;
+    end
     if(!calendar && retry_due) repeat(backoff_ticks) tick();
     if(calendar) slot++;
   end
@@ -1010,6 +1062,20 @@ task automatic bulk_dispatch(input bit calendar,inout periodic_ep schedule[$],
     codes[i]=100;
     if(!status) status=100;
   end
+endtask
+
+task automatic bulk_dispatch(input bit calendar,inout periodic_ep schedule[$],
+    input int unsigned frames,ticks_per_slot,output int unsigned slots_used[$],
+    input bit [6:0] addresses[$],input bit [3:0] endpoints[$],
+    input bit reads[$],input int unsigned sizes[$],lengths[$],input bit zlps[$],
+    input int unsigned retries,backoff_ticks,inout logic [31:0] bytes[$],
+    output int unsigned completed[$],packets[$],codes[$],output bit toggles[$],
+    output int unsigned owners[$],output logic [31:0] history[$],output int unsigned status);
+  reservation_t unused_routes[$];
+  int unsigned ignored_overrun;
+  dispatch_link(0,0,0,unused_routes,ignored_overrun,calendar,schedule,frames,ticks_per_slot,
+      slots_used,addresses,endpoints,reads,sizes,lengths,zlps,retries,backoff_ticks,bytes,
+      completed,packets,codes,toggles,owners,history,status);
 endtask
 
 task automatic bulk_round_robin(input bit [6:0] addresses[$],input bit [3:0] endpoints[$],
@@ -1032,6 +1098,21 @@ task automatic mixed_calendar(inout periodic_ep schedule[$],input int unsigned f
     output int unsigned completed[$],packets[$],codes[$],output bit toggles[$],
     output int unsigned owners[$],output logic [31:0] history[$],output int unsigned status);
   bulk_dispatch(1,schedule,frames,ticks_per_slot,slots_used,
+      addresses,endpoints,reads,sizes,lengths,zlps,retries,0,bytes,
+      completed,packets,codes,toggles,owners,history,status);
+endtask
+
+task automatic hub_calendar(inout reservation_t entries[$],input bit share_slots,
+    input int unsigned first_frame,output int unsigned overrun_slot,
+    inout periodic_ep schedule[$],input int unsigned frames,ticks_per_slot,
+    output int unsigned slots_used[$],
+    input bit [6:0] addresses[$],input bit [3:0] endpoints[$],
+    input bit reads[$],input int unsigned sizes[$],lengths[$],input bit zlps[$],
+    input int unsigned retries,inout logic [31:0] bytes[$],
+    output int unsigned completed[$],packets[$],codes[$],output bit toggles[$],
+    output int unsigned owners[$],output logic [31:0] history[$],output int unsigned status);
+  dispatch_link(1,share_slots,first_frame,entries,overrun_slot,1,schedule,
+      frames<=65536 ? frames*8 : 0,ticks_per_slot,slots_used,
       addresses,endpoints,reads,sizes,lengths,zlps,retries,0,bytes,
       completed,packets,codes,toggles,owners,history,status);
 endtask

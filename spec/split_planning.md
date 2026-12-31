@@ -42,3 +42,7 @@ Two ISO OUT endpoints with 940 bytes each, period 2 and phase 0 need five microf
 ~~~
 
 Runtime qualification remains deferred.
+
+## Hub and direct calendar
+
+See [Schedule hub splits and direct USB transfers on a shared microframe clock](hub_calendar.md). Runtime qualification remains NOT_RUN.

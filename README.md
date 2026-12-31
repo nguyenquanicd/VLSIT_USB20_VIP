@@ -115,3 +115,7 @@ See [Schedule direct USB bulk pipes round robin with independent retries](spec/b
 ## Mixed periodic and bulk traffic
 
 See [Schedule direct periodic and bulk USB traffic in one host calendar](spec/mixed_calendar.md). Runtime qualification remains NOT_RUN.
+
+## Hub and direct calendar
+
+See [Schedule hub splits and direct USB transfers on a shared microframe clock](spec/hub_calendar.md). Runtime qualification remains NOT_RUN.

@@ -1281,3 +1281,116 @@ class usb20_mixed_calendar_cmd extends usb20_service_item;
   endtask
 endclass
 typedef usb20_service_seq #(usb20_mixed_calendar_cmd) usb20_mixed_calendar_seq;
+
+class usb20_hub_calendar_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_hub_calendar_cmd)
+  usb20_service_types::reservation_t p_entries[$]; // inout
+  bit p_share_slots; // input
+  int unsigned p_first_frame; // input
+  int unsigned p_overrun_slot; // output
+  usb20_service_types::periodic_ep p_schedule[$]; // inout
+  int unsigned p_frames; // input
+  int unsigned p_ticks_per_slot; // input
+  int unsigned p_slots_used[$]; // output
+  bit [6:0] p_addresses[$]; // input
+  bit [3:0] p_endpoints[$]; // input
+  bit p_reads[$]; // input
+  int unsigned p_sizes[$]; // input
+  int unsigned p_lengths[$]; // input
+  bit p_zlps[$]; // input
+  int unsigned p_retries; // input
+  logic [31:0] p_bytes[$]; // inout
+  int unsigned p_completed[$]; // output
+  int unsigned p_packets[$]; // output
+  int unsigned p_codes[$]; // output
+  bit p_toggles[$]; // output
+  int unsigned p_owners[$]; // output
+  logic [31:0] p_history[$]; // output
+  int unsigned p_status; // output
+  function new(string name="usb20_hub_calendar_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_hub_calendar_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_entries=src.p_entries;
+    p_share_slots=src.p_share_slots;
+    p_first_frame=src.p_first_frame;
+    p_overrun_slot=src.p_overrun_slot;
+    p_schedule=src.p_schedule;
+    p_frames=src.p_frames;
+    p_ticks_per_slot=src.p_ticks_per_slot;
+    p_slots_used=src.p_slots_used;
+    p_addresses=src.p_addresses;
+    p_endpoints=src.p_endpoints;
+    p_reads=src.p_reads;
+    p_sizes=src.p_sizes;
+    p_lengths=src.p_lengths;
+    p_zlps=src.p_zlps;
+    p_retries=src.p_retries;
+    p_bytes=src.p_bytes;
+    p_completed=src.p_completed;
+    p_packets=src.p_packets;
+    p_codes=src.p_codes;
+    p_toggles=src.p_toggles;
+    p_owners=src.p_owners;
+    p_history=src.p_history;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_hub_calendar_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_entries!==other.p_entries) return 0;
+    if(p_share_slots!==other.p_share_slots) return 0;
+    if(p_first_frame!==other.p_first_frame) return 0;
+    if(p_overrun_slot!==other.p_overrun_slot) return 0;
+    if(p_schedule!==other.p_schedule) return 0;
+    if(p_frames!==other.p_frames) return 0;
+    if(p_ticks_per_slot!==other.p_ticks_per_slot) return 0;
+    if(p_slots_used!==other.p_slots_used) return 0;
+    if(p_addresses!==other.p_addresses) return 0;
+    if(p_endpoints!==other.p_endpoints) return 0;
+    if(p_reads!==other.p_reads) return 0;
+    if(p_sizes!==other.p_sizes) return 0;
+    if(p_lengths!==other.p_lengths) return 0;
+    if(p_zlps!==other.p_zlps) return 0;
+    if(p_retries!==other.p_retries) return 0;
+    if(p_bytes!==other.p_bytes) return 0;
+    if(p_completed!==other.p_completed) return 0;
+    if(p_packets!==other.p_packets) return 0;
+    if(p_codes!==other.p_codes) return 0;
+    if(p_toggles!==other.p_toggles) return 0;
+    if(p_owners!==other.p_owners) return 0;
+    if(p_history!==other.p_history) return 0;
+    if(p_status!==other.p_status) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.hub_calendar(p_entries,
+      p_share_slots,
+      p_first_frame,
+      p_overrun_slot,
+      p_schedule,
+      p_frames,
+      p_ticks_per_slot,
+      p_slots_used,
+      p_addresses,
+      p_endpoints,
+      p_reads,
+      p_sizes,
+      p_lengths,
+      p_zlps,
+      p_retries,
+      p_bytes,
+      p_completed,
+      p_packets,
+      p_codes,
+      p_toggles,
+      p_owners,
+      p_history,
+      p_status);
+    status=p_status;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_hub_calendar_cmd) usb20_hub_calendar_seq;

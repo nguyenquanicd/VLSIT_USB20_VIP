@@ -30,3 +30,7 @@ Timing uses estimated transaction costs. A stalled peer or receive timeout can e
 
 
 Runtime qualification remains NOT_RUN.
+
+## Hub and direct calendar
+
+See [Schedule hub splits and direct USB transfers on a shared microframe clock](hub_calendar.md). Runtime qualification remains NOT_RUN.
