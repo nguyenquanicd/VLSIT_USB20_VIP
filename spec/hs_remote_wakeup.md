@@ -48,3 +48,7 @@ The example assumes enumeration and remote-wakeup enable have already completed,
 
 
 Runtime qualification remains NOT_RUN.
+
+## Downstream selective suspend and host resume
+
+See [Implement USB hub selective suspend and host resume](hub_port_suspend.md). Runtime qualification remains NOT_RUN.
