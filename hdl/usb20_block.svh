@@ -511,6 +511,73 @@ endtask
 
 
 // Clock units are selected by the harness before entering normal packet traffic.
+// Reset probe drives SE0 through the harness at lower strength than a device chirp.
+task automatic host_reset_negotiate(input time reset_time,input bit root_port,
+                                    output int unsigned status);
+  bit found,done,peer_idle;
+  realtime started,k_started,remaining,interval;
+  int unsigned pairs;
+  status=1;
+  if($isunknown({reset_time,root_port}) || reset_time<(root_port?50ms:10ms) ||
+     oe!==0 || hs_reset_probe) return;
+  if(rst_n!==1) begin status=4; return; end
+  hs_full_speed_term=0;
+  hs_reset_probe=1;
+  started=$realtime;
+  fork begin
+    fork
+      begin
+        fork begin
+          fork
+            begin
+              do begin
+                wait({dp_in,dm_in}===2'b01);
+                k_started=$realtime;
+                wait({dp_in,dm_in}!==2'b01);
+              end while($realtime-k_started<1ms || {dp_in,dm_in}!==2'b00);
+              found=1;
+            end
+            #7ms;
+          join_any
+          disable fork;
+        end join
+        if(found) begin
+          pairs=$floor((reset_time-($realtime-started)-200us)/100us);
+          oe=1;
+          repeat(pairs) begin
+            {dp_out,dm_out}=2'b01; #50us;
+            {dp_out,dm_out}=2'b10; #50us;
+          end
+          {dp_out,dm_out}=2'b00;
+        end
+        remaining=reset_time-($realtime-started);
+        if(remaining>0.0) #(remaining);
+        idle();
+        high_speed=found;
+        reset_bulk();
+        iso_shapes.delete();
+        interrupt_shapes.delete();
+        #125ns;
+        peer_idle={dp_in,dm_in}===(found?2'b00:2'b10);
+        interval=found?125us:1ms;
+        if(peer_idle) begin
+          for(int i=0;i<(found?80:10);i++) begin
+            started=$realtime;
+            host_packet(5,0,0,found?i/8:i,{});
+            remaining=interval-($realtime-started);
+            if(remaining>0.0) #(remaining);
+          end
+        end
+        done=1;
+      end
+      wait(rst_n!==1);
+    join_any
+    disable fork;
+  end join
+  if(!done || rst_n!==1) begin idle(); high_speed=0; status=4; end
+  else status=peer_idle?(found?0:2):3;
+endtask
+
 task automatic host_negotiate(input int unsigned min_k,timeout_ticks,chirp_ticks,pairs,
                               output bit success);
   int unsigned low_k;

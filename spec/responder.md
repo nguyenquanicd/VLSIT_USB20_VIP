@@ -95,3 +95,7 @@ See [Suspend and resume direct USB High-speed links without retraining](hs_suspe
 ## High-speed remote wakeup
 
 See [Support device initiated remote wakeup on direct USB High-speed links](hs_remote_wakeup.md). Runtime qualification remains NOT_RUN.
+
+## High-speed reset and chirp negotiation
+
+See [Negotiate USB high speed during direct port reset](hs_reset_negotiation.md). Runtime qualification remains NOT_RUN.

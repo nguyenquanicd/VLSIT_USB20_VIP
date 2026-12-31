@@ -171,3 +171,7 @@ See [Implement USB hub transaction translator recovery](spec/hub_tt_recovery.md)
 ## Global hub resume and downstream wake
 
 See [Propagate USB hub global resume and downstream wake](spec/hub_global_resume.md). Runtime qualification remains NOT_RUN.
+
+## High-speed reset and chirp negotiation
+
+See [Negotiate USB high speed during direct port reset](spec/hs_reset_negotiation.md). Runtime qualification remains NOT_RUN.

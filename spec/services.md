@@ -22,6 +22,7 @@ s.start(agent.sequencer);
 | usb20_enumerate_device_seq | p_new_addr, p_recovery_ticks | — | p_device_desc, p_config_desc, p_success |
 | usb20_run_periodic_seq | p_frames, p_ticks_per_slot | p_schedule | — |
 | usb20_host_negotiate_seq | p_min_k, p_timeout_ticks, p_chirp_ticks, p_pairs | — | p_success |
+| usb20_host_reset_negotiate_seq | p_reset_time, p_root_port | — | p_status |
 | usb20_split_phase_seq | p_hub, p_port_no, p_addr, p_ep, p_token, p_complete, p_bulk, p_slow, p_toggle | p_payload | p_pid |
 | usb20_class_request_seq | p_addr, p_mps, p_iface, p_value, p_length, p_request, p_rd | p_data | p_ok |
 | usb20_hid_get_report_seq | p_addr, p_mps, p_iface, p_length, p_kind, p_id | — | p_data, p_ok |
@@ -132,3 +133,7 @@ See [Implement USB hub transaction translator recovery](hub_tt_recovery.md). Run
 ## Global hub resume and downstream wake
 
 See [Propagate USB hub global resume and downstream wake](hub_global_resume.md). Runtime qualification remains NOT_RUN.
+
+## High-speed reset and chirp negotiation
+
+See [Negotiate USB high speed during direct port reset](hs_reset_negotiation.md). Runtime qualification remains NOT_RUN.

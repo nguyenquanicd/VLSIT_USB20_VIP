@@ -1542,3 +1542,32 @@ class usb20_hs_wait_remote_wakeup_cmd extends usb20_service_item;
   endtask
 endclass
 typedef usb20_service_seq #(usb20_hs_wait_remote_wakeup_cmd) usb20_hs_wait_remote_wakeup_seq;
+
+class usb20_host_reset_negotiate_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_host_reset_negotiate_cmd)
+  time p_reset_time;
+  bit p_root_port;
+  int unsigned p_status;
+  function new(string name="usb20_host_reset_negotiate_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_host_reset_negotiate_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_reset_time=src.p_reset_time;
+    p_root_port=src.p_root_port;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_host_reset_negotiate_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    return p_reset_time===other.p_reset_time && p_root_port==other.p_root_port &&
+           p_status==other.p_status && super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.host_reset_negotiate(p_reset_time,p_root_port,p_status);
+    status=p_status;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_host_reset_negotiate_cmd) usb20_host_reset_negotiate_seq;

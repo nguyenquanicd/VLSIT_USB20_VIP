@@ -39,3 +39,7 @@ See the [combined mode API](combinations.md). Runtime qualification is deferred.
 ## HID and CDC control responses plus high-speed hub translation
 
 See the [peer and monitor API](peer_modes.md). Runtime qualification is deferred.
+
+## High-speed reset and chirp negotiation
+
+See [Negotiate USB high speed during direct port reset](hs_reset_negotiation.md). Runtime qualification remains NOT_RUN.

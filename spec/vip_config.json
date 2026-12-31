@@ -66,6 +66,7 @@
     "usb20_enumerate_device_seq",
     "usb20_run_periodic_seq",
     "usb20_host_negotiate_seq",
+    "usb20_host_reset_negotiate_seq",
     "usb20_split_phase_seq",
     "usb20_class_request_seq",
     "usb20_hid_get_report_seq",

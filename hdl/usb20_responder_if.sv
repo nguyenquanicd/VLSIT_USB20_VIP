@@ -1232,6 +1232,7 @@ interface usb20_responder_if  (
     end
   end
 
+  bit hs_chirp_enable,hs_chirp_active;
   bit hs_suspend_enable,hs_suspended,hs_resume_pending,hs_seen_j;
   bit hub_global_resume_enable;
   bit hub_global_k;
@@ -1250,7 +1251,7 @@ interface usb20_responder_if  (
   always @(posedge clk or negedge rst_n) begin
     logic [1:0] line_state;
     line_state={dp_in,dm_in};
-    if(rst_n!==1 || !hs_suspend_enable || !high_speed) begin
+    if(rst_n!==1 || hs_chirp_active || !hs_suspend_enable || !high_speed) begin
       hs_suspended=0; hs_resume_pending=0; hs_seen_j=0;
       hub_global_k=0; hub_global_targets='0; hub_wake_origin=0;
       hs_last_line='x; hs_line_since=$realtime; hs_idle_since=$realtime;
@@ -1362,21 +1363,108 @@ interface usb20_responder_if  (
     end
   endtask
 
+  wire chirp_reset_se0=rst_n===1 && link.oe===0 && {dp_in,dm_in}===2'b00;
+
+  task automatic detect_chirp_reset(output bit detected);
+    time filter_time;
+    detected=0;
+    forever begin
+      wait(hs_chirp_enable && chirp_reset_se0);
+      filter_time=high_speed?3100us:10us;
+      fork
+        begin
+          #(filter_time);
+          detected=hs_chirp_enable && chirp_reset_se0;
+        end
+        wait(!hs_chirp_enable || !chirp_reset_se0);
+      join_any
+      disable fork;
+      if(detected) return;
+    end
+  endtask
+
+  task automatic sample_host_chirps();
+    logic [1:0] observed,expected;
+    int count;
+    bit qualified;
+    expected=2'b01;
+    count=0;
+    while(count<6) begin
+      wait({dp_in,dm_in}===2'b01 || {dp_in,dm_in}===2'b10);
+      observed={dp_in,dm_in};
+      qualified=0;
+      fork
+        begin #2500ns; qualified={dp_in,dm_in}===observed; end
+        wait({dp_in,dm_in}!==observed);
+      join_any
+      disable fork;
+      if(qualified && observed===expected) begin
+        count++;
+        expected=~expected;
+      end else if(qualified && observed===2'b01) begin
+        count=1; expected=2'b10;
+      end else begin
+        count=0; expected=2'b01;
+      end
+      if(count<6) begin
+        wait({dp_in,dm_in}!==observed);
+        if({dp_in,dm_in}===2'b00) begin count=0; expected=2'b01; end
+      end
+    end
+    high_speed=1;
+  endtask
+
+  task automatic respond_reset_chirp();
+    high_speed=0;
+    hs_chirp_active=1;
+    fork begin
+      fork
+        begin
+          {link.dp_out,link.dm_out}=2'b01; link.oe=1;
+          #1200us; link.oe=0;
+          fork begin
+            fork
+              sample_host_chirps();
+              #2ms;
+            join_any
+            disable fork;
+          end join
+          if(high_speed) begin
+            wait({dp_in,dm_in}===2'b00);
+            #500us;
+          end else wait({dp_in,dm_in}===2'b10);
+        end
+        wait(rst_n!==1);
+      join_any
+      disable fork;
+    end join
+    link.idle();
+    if(rst_n!==1) high_speed=0;
+    hs_chirp_active=0;
+  endtask
+
   task automatic serve();
     if(running) $fatal(1,"Responder already active");
     running=1;
     idle();
     forever begin
+      bit negotiated_reset;
       wait(rst_n===1);
       fork
         serve_awake();
-        wait(rst_n!==1 || fs_bus_reset_active);
+        wait(rst_n!==1 || (fs_bus_reset_active && !hs_chirp_enable));
+        detect_chirp_reset(negotiated_reset);
       join_any
       disable fork;
       idle();
       reset_epoch++;
-      if(flush_on_reset || fs_bus_reset_active) discard_queued();
-      wait(!fs_bus_reset_active || rst_n!==1);
+      if(flush_on_reset || fs_bus_reset_active || negotiated_reset) discard_queued();
+      if(negotiated_reset && rst_n===1) begin
+        link.iso_shapes.delete();
+        link.interrupt_shapes.delete();
+        respond_reset_chirp();
+      end
+      else wait(!fs_bus_reset_active || hs_chirp_enable || rst_n!==1);
     end
   endtask
 
