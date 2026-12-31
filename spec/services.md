@@ -141,3 +141,7 @@ See [Negotiate USB high speed during direct port reset](hs_reset_negotiation.md)
 ## High-speed downstream repeater ports
 
 See [Add negotiated high-speed USB downstream repeater ports](hub_hs_port.md). Runtime qualification remains NOT_RUN.
+
+## High-speed hub EOF and babble isolation
+
+See [Isolate USB high-speed hub babble at microframe EOF](hub_hs_babble.md). Runtime qualification remains NOT_RUN.

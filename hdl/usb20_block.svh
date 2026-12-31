@@ -76,6 +76,7 @@ function automatic int unsigned transaction_cost(int unsigned octets);
 endfunction
 int unsigned capture_timeout=0;
 usb20_service_types::iso_pipe iso_rx;
+realtime last_packet_sop;
 
 task automatic capture_frame(output logic [31:0] words[$],responses[$],output int unsigned status);
   bit done;
@@ -105,6 +106,7 @@ task automatic receive_packet(
     int sync_bits,eop;
     while({dp_in,dm_in}!==2'b00) sample_edge();
     while({dp_in,dm_in}===2'b00) sample_edge();
+    last_packet_sop=$realtime;
     last_dp=1;
     while({dp_in,dm_in}!==2'b00) begin
       if($isunknown({dp_in,dm_in}) || dp_in==dm_in || raw.size()>9800) begin status=2; return; end
@@ -131,6 +133,7 @@ task automatic receive_packet(
   end else begin
   while({dp_in,dm_in}!==2'b10) sample_edge();
   while({dp_in,dm_in}===2'b10) sample_edge();
+  last_packet_sop=$realtime;
   last_dp=1; run_len=0;
   while({dp_in,dm_in}!==2'b00) begin
     if($isunknown({dp_in,dm_in}) || dp_in==dm_in || stream.size()>8224) begin status=2; return; end

@@ -82,3 +82,7 @@ See [Model USB hub port power groups and overcurrent status](hub_port_power.md).
 ## Global hub resume and downstream wake
 
 See [Propagate USB hub global resume and downstream wake](hub_global_resume.md). Runtime qualification remains NOT_RUN.
+
+## High-speed hub EOF and babble isolation
+
+See [Isolate USB high-speed hub babble at microframe EOF](hub_hs_babble.md). Runtime qualification remains NOT_RUN.

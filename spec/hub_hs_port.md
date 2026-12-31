@@ -4,11 +4,11 @@ Use `usb20_hs_hub_port` on a split hub with a high-speed upstream link. Supply a
 
 The native high-speed path repeats line states in both directions without packet buffering. Supply the upstream transmitter's pins and output-enable, with the device return path wired to the same resolved upstream bus as the hub controller. Supply the downstream peer's resolved pins and output-enable. These direction indications belong to the digital fixture boundary. When using multiple ports, connect each port's return outputs to the resolved upstream bus using its return_oe. The host assigns unique addresses and schedules traffic.
 
-Connect reset_probe to pull-strength zero on each downstream pin during chirp so a device-driven K overrides it. For attachment and detachment, supply device_present from the fixture. High-speed idle is SE0, so a negotiated port uses this indication to represent the disconnect envelope event. On a full-speed or low-speed bus the port continues to use the line-state detector. The example uses resolved pulls and an independent endpoint model.
+Connect reset_probe to pull-strength zero on each downstream pin during chirp so a device-driven K overrides it. For attachment and detachment, supply device_present from the fixture. High-speed idle is SE0, so a negotiated port uses this indication to represent the disconnect envelope event. On a full-speed or low-speed bus the port continues to use the line-state detector. The example uses resolved pulls and a separately instantiated VIP endpoint.
 
 Native ports receive upstream SOFs directly. The host supplies the 10 ms reset recovery interval before sending data transactions to the newly reset port. A high-speed port uses the SE0 end-of-resume interval without a full-speed J tail. Global resume and remote wake use the existing hub controls.
 
-The model uses explicit transmit-direction indications and digital detach signaling. Analog repeated-waveform limits, hub EOF2 babble handling and the full-speed upstream repeater path remain open. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.5, 11.1.2, 11.7 and 11.8.2.
+The model uses explicit transmit-direction indications and digital detach signaling. The high-speed microframe guard isolates ports that babble through EOF2. Analog repeated-waveform limits and the full-speed upstream repeater path remain open. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.5, 11.1.2, 11.7 and 11.8.2.
 
 ~~~systemverilog
 
@@ -71,3 +71,7 @@ The model uses explicit transmit-direction indications and digital detach signal
 
 
 Runtime qualification remains NOT_RUN.
+
+## High-speed hub EOF and babble isolation
+
+See [Isolate USB high-speed hub babble at microframe EOF](hub_hs_babble.md). Runtime qualification remains NOT_RUN.

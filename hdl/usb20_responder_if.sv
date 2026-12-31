@@ -79,6 +79,7 @@ interface usb20_responder_if  (
   longint unsigned recovered_tokens;
   bit saved_token;
   logic [31:0] saved_pid,saved_word;
+  realtime saved_sop;
 
   function automatic bit has_in_space(input int unsigned ep,input longint unsigned n);
     if(!ep || ep>15) return 0;
@@ -278,7 +279,12 @@ interface usb20_responder_if  (
   int pending_port;
   bit [127:1] port_low_speed, port_suspended, port_resuming, port_suspend_change;
   bit [127:1] port_high_speed;
-  wire [127:1] port_hs_present;
+  wire [127:1] port_hs_present,port_hs_nonidle;
+  localparam realtime HS_BIT_INTERVAL=1us/480.0;
+  realtime hs_previous_sof,hs_microframe_period;
+  bit hs_sof_seen,hs_microframe_locked,hs_return_cutoff;
+  longint unsigned hs_sof_serial;
+  longint unsigned hs_babble_events[128];
   bit [127:1] port_resetting,port_disabled,port_reset_change,port_enable_change;
   bit [127:1] port_detect_connection,port_connected,port_connection_change;
   time recovery_until[128];
@@ -723,8 +729,21 @@ interface usb20_responder_if  (
 
   bit frame_seen;
   longint unsigned sof_generation;
-  task automatic accept_sof(input bit [10:0] frame);
+  function automatic void record_hs_sof(input realtime sop);
+    realtime period;
+    period=sop-hs_previous_sof;
+    hs_microframe_locked=hs_sof_seen && period>=59904*HS_BIT_INTERVAL &&
+                         period<=60096*HS_BIT_INTERVAL;
+    if(hs_microframe_locked) hs_microframe_period=period;
+    hs_previous_sof=sop;
+    hs_sof_seen=1;
+    hs_return_cutoff=0;
+    hs_sof_serial++;
+  endfunction
+
+  task automatic accept_sof(input bit [10:0] frame,input realtime sop);
     packet marker;
+    record_hs_sof(sop);
     if(frame_seen && frame_number==frame) return;
     frame_seen=1; frame_number=frame; sof_generation++;
     foreach(port_work[port_no]) begin
@@ -772,7 +791,7 @@ interface usb20_responder_if  (
   function automatic void save_token(input logic [31:0] words[$],info[$],input int unsigned rc);
     if(rc || words.size()!=1 || !info.size()) return;
     if(!(info[0] inside {1,4,5,8,9,13})) return;
-    saved_word=words[0]; saved_pid=info[0]; saved_token=1;
+    saved_word=words[0]; saved_sop=link.last_packet_sop; saved_pid=info[0]; saved_token=1;
     recovered_tokens++;
   endfunction
 
@@ -977,6 +996,8 @@ interface usb20_responder_if  (
     packet stale;
     iso_boundary(1);
     saved_token=0; frame_seen=0; translating.delete();
+    hs_sof_seen=0; hs_microframe_locked=0; hs_return_cutoff=0;
+    foreach(hs_babble_events[i]) hs_babble_events[i]=0;
     tt_stopped='0; tt_wire_busy='0; tt_active.delete(); tt_held.delete();
     pending_port_action=PORT_ACTION_NONE;
     hub_status_packet.delete();
@@ -1006,17 +1027,22 @@ interface usb20_responder_if  (
     int unsigned rc,ep,pid;
     bit [11:0] interrupt_key;
     bit periodic_out;
+    realtime sop;
     link.high_speed=high_speed;
     if(saved_token) begin
       saved_token=0; rc=0;
       payload.push_back(saved_word); info.push_back(saved_pid);
-    end else link.capture_frame(payload,info,rc);
+      sop=saved_sop;
+    end else begin
+      link.capture_frame(payload,info,rc);
+      sop=link.last_packet_sop;
+    end
     if(rc || !info.size() || !payload.size()) return;
     pid=info[0]; ep=payload[0][10:7];
     if(split_hub && high_speed && pid==8) begin split_service(payload[0]); return; end
     if(pid==5) begin
       iso_boundary(1);
-      if(split_hub && high_speed) accept_sof(payload[0][10:0]);
+      if(split_hub && high_speed) accept_sof(payload[0][10:0],sop);
       else frame_number=payload[0];
       return;
     end
@@ -1291,6 +1317,7 @@ interface usb20_responder_if  (
       hs_last_line=line_state; hs_line_since=$realtime;
     end else if(!hs_suspended && line_state===2'b00 && $realtime-hs_line_since>=3ms) begin
       hs_suspended=1; hs_suspends++; hs_seen_j=0;
+      hs_sof_seen=0; hs_microframe_locked=0; hs_return_cutoff=0;
       hub_global_k=0; hub_global_targets='0; hub_wake_origin=0;
       hs_has_suspend_j=0; hs_idle_since=hs_line_since;
     end else if(hs_resume_pending && line_state===2'b00 && $realtime-hs_line_since>=1334ns) begin
@@ -1352,6 +1379,42 @@ interface usb20_responder_if  (
     hub_wake_origin=port_no;
     hs_request_remote_wakeup(2ms,status);
     if(status) hub_wake_origin=0;
+  endtask
+
+  function automatic void isolate_hs_babbler(input int port_no);
+    port_disabled[port_no]=1;
+    port_enable_change[port_no]=1;
+    port_suspended[port_no]=0;
+    port_resuming[port_no]=0;
+    recovery_until[port_no]=0;
+    hs_babble_events[port_no]++;
+    discard_port_work(port_no);
+  endfunction
+
+  task automatic guard_hs_microframe();
+    realtime eof1,eof2,delay_time;
+    longint unsigned serial;
+    forever begin
+      wait(hs_microframe_locked);
+      serial=hs_sof_serial;
+      eof1=hs_previous_sof+hs_microframe_period-560*HS_BIT_INTERVAL;
+      eof2=hs_previous_sof+hs_microframe_period-64*HS_BIT_INTERVAL;
+      fork
+        begin
+          delay_time=eof1-$realtime;
+          if(delay_time>0.0) #(delay_time);
+          if(hs_microframe_locked && serial==hs_sof_serial) hs_return_cutoff=1;
+          delay_time=eof2-$realtime;
+          if(delay_time>0.0) #(delay_time);
+          if(hs_microframe_locked && serial==hs_sof_serial)
+            foreach(port_work[i])
+              if(port_hs_nonidle[i]===1'b1) isolate_hs_babbler(i);
+        end
+        wait(!hs_microframe_locked || hs_sof_serial!=serial);
+      join_any
+      disable fork;
+      wait(!hs_microframe_locked || hs_sof_serial!=serial);
+    end
   endtask
 
   task automatic serve_awake();
@@ -1458,6 +1521,7 @@ interface usb20_responder_if  (
       wait(rst_n===1);
       fork
         serve_awake();
+        guard_hs_microframe();
         wait(rst_n!==1 || (fs_bus_reset_active && !hs_chirp_enable));
         detect_chirp_reset(negotiated_reset);
       join_any
@@ -1865,11 +1929,13 @@ module usb20_hs_hub_port #(
       port_controller(hub,fs_bit_clk,device_dp,device_dm,port_dp,port_dm,port_oe);
 
   assign hub.port_hs_present[PORT_NO]=device_present;
+  assign hub.port_hs_nonidle[PORT_NO]=native_enabled && !port_oe &&
+      device_oe===1'b1 && {device_dp,device_dm}!==2'b00;
   assign reset_probe=port_controller.bus.hs_reset_probe;
   assign down_oe=port_oe || forward_native;
   assign down_dp=port_oe?port_dp:upstream_dp;
   assign down_dm=port_oe?port_dm:upstream_dm;
-  assign return_oe=native_enabled && !port_oe && device_oe===1'b1 &&
+  assign return_oe=native_enabled && !hub.hs_return_cutoff && !port_oe && device_oe===1'b1 &&
                    upstream_oe===1'b0 && hub.oe===1'b0;
   assign return_dp=device_dp;
   assign return_dm=device_dm;
