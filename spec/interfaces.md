@@ -35,3 +35,7 @@ Implementation only. Functional qualification is pending.
 ## Configuration discovery
 
 See [enumeration](enumeration.md) for descriptor inventory, deferred selection, switching by value and unconfiguration with readback.
+
+## Bulk scheduling
+
+See [Schedule direct USB bulk pipes round robin with independent retries](bulk_round_robin.md). Runtime qualification remains NOT_RUN.

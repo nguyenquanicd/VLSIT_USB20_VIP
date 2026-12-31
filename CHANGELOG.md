@@ -95,3 +95,7 @@ Use [plan_splits](spec/split_planning.md) to place fixed and movable routes befo
 ## Endpoint queue limits and retries
 
 See [token recovery and bounded IN admission](spec/token_recovery.md) for missing handshakes, duplicate data and endpoint counters.
+
+## Bulk scheduling
+
+See [Schedule direct USB bulk pipes round robin with independent retries](spec/bulk_round_robin.md). Runtime qualification remains NOT_RUN.

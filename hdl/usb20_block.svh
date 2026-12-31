@@ -705,7 +705,11 @@ task automatic bulk_transfer(input bit rd,input bit [6:0] addr,input bit [3:0] e
       capture_frame(chunk,info,rc);
       pid=(!rc && info.size())?info[0]:0;
       if(pid inside {3,11}) begin
-        if(chunk.size()>mps) begin status=5; return; end
+        if(chunk.size()>mps) begin
+          history.push_back({8'd9,24'(pid)});
+          repeat(2) tick();
+          status=5; return;
+        end
         repeat(2) tick(); host_packet(2,0,0,0,{});
       end
     end else begin
@@ -889,4 +893,79 @@ task automatic enumerate_configurations(input bit [6:0] new_addr,input int unsig
   status=0;
   if(select_first || select_value)
     select_configuration(new_addr,select_first ? values[0] : select_value,mps,status);
+endtask
+
+// One pending transfer per directed pipe. Retry at the next round so a
+// NAKed endpoint cannot monopolize the link. Reuse the managed toggle table.
+task automatic bulk_round_robin(input bit [6:0] addresses[$],input bit [3:0] endpoints[$],
+    input bit reads[$],input int unsigned sizes[$],lengths[$],input bit zlps[$],
+    input int unsigned retries,backoff_ticks,inout logic [31:0] bytes[$],
+    output int unsigned completed[$],packets[$],codes[$],output bit toggles[$],
+    output int unsigned owners[$],output logic [31:0] history[$],output int unsigned status);
+  bit seen[bulk_key_t],pending[$],zero[$];
+  int unsigned offsets[$],failed[$];
+  int unsigned count,remaining;
+  longint unsigned total,attempt_limit;
+  completed.delete(); packets.delete(); codes.delete(); toggles.delete();
+  owners.delete(); history.delete(); status=1;
+  count=addresses.size(); total=0; attempt_limit=0;
+  if(!count || endpoints.size()!=count || reads.size()!=count ||
+     sizes.size()!=count || lengths.size()!=count || zlps.size()!=count) return;
+  foreach(addresses[i]) begin
+    bulk_key_t key;
+    int unsigned slots;
+    key={addresses[i],endpoints[i],reads[i]};
+    if(seen.exists(key) || !endpoints[i] || (reads[i] && zlps[i]) ||
+       (high_speed?sizes[i]!=512:!(sizes[i] inside {8,16,32,64}))) return;
+    if(interfaces.exists(addresses[i]) &&
+       !interfaces[addresses[i]].active.bulk[{reads[i],endpoints[i]}]) return;
+    seen[key]=1; offsets.push_back(total); total+=lengths[i];
+    if(total>bytes.size()) return;
+    if(!reads[i]) for(int j=0;j<lengths[i];j++) begin
+      if($isunknown(bytes[offsets[i]+j][7:0]) || bytes[offsets[i]+j][31:8]!==0) return;
+    end
+    zero.push_back(!lengths[i] || (zlps[i] && lengths[i]%sizes[i]==0));
+    slots=(lengths[i]+sizes[i]-1)/sizes[i]+zero[i];
+    // An HS OUT attempt may also emit a PING.
+    attempt_limit+=64'(slots)*(64'(retries)+1)*((high_speed && !reads[i])?2:1);
+    if(attempt_limit>32'h7fffffff) return;
+  end
+  if(total!=bytes.size()) return;
+  remaining=count; status=0;
+  repeat(count) begin
+    completed.push_back(0); packets.push_back(0); codes.push_back(0);
+    toggles.push_back(0); pending.push_back(1); failed.push_back(0);
+  end
+  while(remaining) begin
+    bit retry_due;
+    retry_due=0;
+    foreach(addresses[i]) begin
+      logic [31:0] data_q[$],events[$];
+      int unsigned n,done,accepted,rc;
+      bit next_toggle;
+      if(!pending[i]) continue;
+      n=lengths[i]-completed[i];
+      if(n>sizes[i]) n=sizes[i];
+      if(!reads[i]) for(int j=0;j<n;j++)
+        data_q.push_back(bytes[offsets[i]+completed[i]+j]);
+      bulk_transfer(reads[i],addresses[i],endpoints[i],sizes[i],n,0,0,0,
+                    data_q,done,accepted,rc,next_toggle,events);
+      foreach(events[k]) begin owners.push_back(i); history.push_back(events[k]); end
+      toggles[i]=next_toggle;
+      if(reads[i]) for(int j=0;j<done;j++)
+        bytes[offsets[i]+completed[i]+j]=data_q[j];
+      completed[i]+=done; packets[i]+=accepted;
+      if(rc==3 && failed[i]<retries) begin
+        failed[i]++; retry_due=1; continue;
+      end
+      if(!rc) begin
+        failed[i]=0;
+        if(!n) zero[i]=0;
+        if(!(reads[i] && done<sizes[i]) && (completed[i]<lengths[i] || zero[i])) continue;
+      end
+      pending[i]=0; remaining--; codes[i]=rc;
+      if(rc && !status) status=rc;
+    end
+    if(retry_due) repeat(backoff_ticks) tick();
+  end
 endtask

@@ -64,3 +64,7 @@ See [interface selection](interfaces.md) for GET_INTERFACE, SET_INTERFACE and de
 ## Endpoint queue limits and retries
 
 See [token recovery and bounded IN admission](token_recovery.md) for missing handshakes, duplicate data and endpoint counters.
+
+## Bulk scheduling
+
+See [Schedule direct USB bulk pipes round robin with independent retries](bulk_round_robin.md). Runtime qualification remains NOT_RUN.
