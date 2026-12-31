@@ -95,3 +95,7 @@ See [interface selection](spec/interfaces.md) for GET_INTERFACE, SET_INTERFACE a
 ## Configuration discovery
 
 See [enumeration](spec/enumeration.md) for descriptor inventory, deferred selection, switching by value and unconfiguration with readback.
+
+## Split reservation planning
+
+Use [plan_splits](spec/split_planning.md) to place fixed and movable routes before running split_calendar.

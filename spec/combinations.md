@@ -28,3 +28,7 @@ See the [peer and monitor API](peer_modes.md). Runtime qualification is deferred
 ## Configuration discovery
 
 See [enumeration](enumeration.md) for descriptor inventory, deferred selection, switching by value and unconfiguration with readback.
+
+## Split reservation planning
+
+Use [plan_splits](split_planning.md) to place fixed and movable routes before running split_calendar.

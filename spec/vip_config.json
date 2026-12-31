@@ -3,7 +3,7 @@
   "tag": "usb20",
   "protocol": "USB 2.0",
   "scope": "Full-speed DATA0/1/2 and MDATA with CRC16, zero-length payloads, SOF, token and handshake PIDs, digital reset, full-speed packet receive with NRZI decoding, bit unstuffing, PID complement and CRC checks",
-  "deferred": "The scheduler owns the link. Reserve enough bandwidth and use the correct HS bit tick. Oversubscribed endpoints report missed reservations.",
+  "deferred": "Use plan_splits for exclusive microframe admission. Set the HS tick and check live timeouts and missed completions separately.",
   "outputs": {
     "dp_out": 1,
     "dm_out": 1,
@@ -80,7 +80,8 @@
     "usb20_select_interface_seq",
     "usb20_get_interface_seq",
     "usb20_enumerate_configurations_seq",
-    "usb20_select_configuration_seq"
+    "usb20_select_configuration_seq",
+    "usb20_plan_splits_seq"
   ],
   "monitor_extension": "High-speed PING and packet CRC",
   "responder_api": "post",

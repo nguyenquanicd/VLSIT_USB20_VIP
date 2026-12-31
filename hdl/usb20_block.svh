@@ -497,6 +497,101 @@ endtask
 // One exclusive bus scheduler. Reserve each split chain, including its retries,
 // before issuing the first token. An unoccupied microframe still receives SOF.
 typedef usb20_service_types::reservation_t reservation_t;
+// The preview and live scheduler share validation and descriptor priority.
+typedef int split_slots_t[];
+typedef int split_starts_t[$];
+function automatic int split_span(input reservation_t e);
+  if(!e.period || e.phase>=e.period || !e.hub || !e.port_no || (e.iso && e.slow)) return 0;
+  if(e.iso && !e.rd) begin
+    if(e.payload.size()>1023) return 0;
+    return e.payload.size() ? (e.payload.size()+187)/188 : 1;
+  end
+  if(!e.attempts || e.attempts>8 || (!e.rd && e.payload.size()>(e.slow?8:64))) return 0;
+  return 2+e.attempts;
+endfunction
+
+function automatic int place_splits(input int id,span,input bit iso_out,
+    input int unsigned first_frame,period,phase,input bit strict_fit,
+    ref split_slots_t owner,step,ref split_starts_t starts);
+  longint unsigned f;
+  int misses;
+  starts.delete();
+  misses=0;
+  f=(longint'(phase)+longint'(period)-(first_frame%period))%period;
+  for(;f<owner.size()/8;f+=period) begin
+    int base,last,start;
+    base=8*f;
+    last=iso_out ? base+6-span : base+5;
+    for(start=base;start<=last && start+span<=owner.size();start++) begin
+      bit available;
+      available=1;
+      for(int k=0;k<span;k++) if(owner[start+k]) available=0;
+      if(available) break;
+    end
+    if(start>last || start+span>owner.size()) begin
+      misses++;
+      if(strict_fit) return misses;
+      continue;
+    end
+    starts.push_back(start);
+    for(int k=0;k<span;k++) begin owner[start+k]=id+1; step[start+k]=k; end
+  end
+  return misses;
+endfunction
+
+// Zero-time planning. Only commit phase changes after all reservations fit.
+task automatic plan_splits(inout reservation_t entries[$],input bit movable[$],
+    input int unsigned frames,first_frame,search_limit,
+    output int slot_owner[$],slot_step[$],output longint unsigned visited,output int status);
+  split_slots_t owner,step;
+  split_starts_t starts[];
+  int span[],i,n;
+  int unsigned trial[],chosen[];
+  slot_owner.delete(); slot_step.delete(); visited=0; status=1;
+  n=entries.size();
+  if(!frames || frames>65536 || movable.size()!=n) return;
+  owner=new[8*frames]; step=new[8*frames]; starts=new[n];
+  span=new[n]; trial=new[n]; chosen=new[n];
+  foreach(entries[j]) begin
+    span[j]=split_span(entries[j]);
+    if(!span[j] || (movable[j] && entries[j].period>frames)) return;
+  end
+  i=0;
+  while(i<n) begin
+    int unsigned period;
+    period=entries[i].period;
+    if(trial[i]>=(movable[i]?period:1)) begin
+      trial[i]=0;
+      if(!i) begin status=3; return; end
+      i--;
+    end else begin
+      if(search_limit && visited>=search_limit) begin status=4; return; end
+      visited++;
+      chosen[i]=(longint'(entries[i].phase)+trial[i])%period;
+      trial[i]++;
+      if(!place_splits(i,span[i],entries[i].iso && !entries[i].rd,first_frame,
+                       period,chosen[i],1,owner,step,starts[i])) begin
+        i++;
+        continue;
+      end
+    end
+    // Undo this choice, including reservations before a late collision.
+    for(int j=0;j<starts[i].size();j++) begin
+      for(int k=0;k<span[i];k++) begin
+        owner[starts[i][j]+k]=0;
+        step[starts[i][j]+k]=0;
+      end
+    end
+    starts[i].delete();
+  end
+  foreach(entries[j]) entries[j].phase=chosen[j];
+  foreach(owner[m]) begin
+    slot_owner.push_back(owner[m]-1);
+    slot_step.push_back(owner[m]?step[m]:-1);
+  end
+  status=0;
+endtask
+
 task automatic split_calendar(inout reservation_t entries[$],input int unsigned frames,
     input int unsigned first_frame,slot_ticks,output int status);
   int owner[],step[],reserved;
@@ -507,32 +602,11 @@ task automatic split_calendar(inout reservation_t entries[$],input int unsigned 
   status=1;
   if(!frames || !slot_ticks || !high_speed || frames>65536) return;
   reserved=frames*8; owner=new[reserved]; step=new[reserved]; finished=new[entries.size()];
+  foreach(entries[i]) if(!split_span(entries[i])) return;
   foreach(entries[i]) begin
-    int span;
-    if(!entries[i].period || entries[i].phase>=entries[i].period ||
-       !entries[i].hub || !entries[i].port_no || (entries[i].iso && entries[i].slow)) return;
-    if(entries[i].iso && !entries[i].rd) begin
-      if(entries[i].payload.size()>1023) return;
-      span=(entries[i].payload.size()+187)/188; if(!span) span=1;
-    end else begin
-      if(!entries[i].attempts || entries[i].attempts>8 ||
-         (!entries[i].rd && entries[i].payload.size()>(entries[i].slow?8:64))) return;
-      span=2+entries[i].attempts;
-    end
-    for(int f=0;f<frames;f++) if((first_frame+f)%entries[i].period==entries[i].phase) begin
-      int start;
-      start=8*f;
-      // Give earlier descriptors priority and never start a partial chain.
-      while(start<=8*f+5 && start+span<=reserved) begin
-        bit free_slot;
-        free_slot=1;
-        for(int k=0;k<span;k++) if(owner[start+k]) free_slot=0;
-        if(free_slot && (!entries[i].iso || entries[i].rd || start+span<=8*f+6)) break;
-        start++;
-      end
-      if(start>8*f+5 || start+span>reserved) begin entries[i].missed++; continue; end
-      for(int k=0;k<span;k++) begin owner[start+k]=i+1; step[start+k]=k; end
-    end
+    split_starts_t starts;
+    entries[i].missed+=place_splits(i,split_span(entries[i]),entries[i].iso && !entries[i].rd,
+      first_frame,entries[i].period,entries[i].phase,0,owner,step,starts);
   end
   status=0;
   for(int m=0;m<reserved;m++) begin

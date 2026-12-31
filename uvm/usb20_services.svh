@@ -1040,3 +1040,61 @@ class usb20_select_configuration_cmd extends usb20_service_item;
   endtask
 endclass
 typedef usb20_service_seq #(usb20_select_configuration_cmd) usb20_select_configuration_seq;
+
+
+class usb20_plan_splits_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_plan_splits_cmd)
+  usb20_service_types::reservation_t p_entries[$]; // inout
+  bit p_movable[$]; // input
+  int unsigned p_frames; // input
+  int unsigned p_first_frame; // input
+  int unsigned p_search_limit; // input
+  int p_slot_owner[$]; // output
+  int p_slot_step[$]; // output
+  longint unsigned p_visited; // output
+  int p_status; // output
+  function new(string name="usb20_plan_splits_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_plan_splits_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_entries=src.p_entries;
+    p_movable=src.p_movable;
+    p_frames=src.p_frames;
+    p_first_frame=src.p_first_frame;
+    p_search_limit=src.p_search_limit;
+    p_slot_owner=src.p_slot_owner;
+    p_slot_step=src.p_slot_step;
+    p_visited=src.p_visited;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_plan_splits_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_entries!==other.p_entries) return 0;
+    if(p_movable!==other.p_movable) return 0;
+    if(p_frames!==other.p_frames) return 0;
+    if(p_first_frame!==other.p_first_frame) return 0;
+    if(p_search_limit!==other.p_search_limit) return 0;
+    if(p_slot_owner!==other.p_slot_owner) return 0;
+    if(p_slot_step!==other.p_slot_step) return 0;
+    if(p_visited!==other.p_visited) return 0;
+    if(p_status!==other.p_status) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.plan_splits(p_entries,
+      p_movable,
+      p_frames,
+      p_first_frame,
+      p_search_limit,
+      p_slot_owner,
+      p_slot_step,
+      p_visited,
+      p_status);
+    status=p_status;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_plan_splits_cmd) usb20_plan_splits_seq;
