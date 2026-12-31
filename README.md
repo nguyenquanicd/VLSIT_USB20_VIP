@@ -139,3 +139,7 @@ See [Support device initiated USB remote wakeup on direct full speed links](spec
 ## High-speed suspend and resume
 
 See [Suspend and resume direct USB High-speed links without retraining](spec/hs_suspend_resume.md). Runtime qualification remains NOT_RUN.
+
+## High-speed remote wakeup
+
+See [Support device initiated remote wakeup on direct USB High-speed links](spec/hs_remote_wakeup.md). Runtime qualification remains NOT_RUN.

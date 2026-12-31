@@ -1505,3 +1505,40 @@ class usb20_fs_wait_remote_wakeup_cmd extends usb20_service_item;
   endtask
 endclass
 typedef usb20_service_seq #(usb20_fs_wait_remote_wakeup_cmd) usb20_fs_wait_remote_wakeup_seq;
+
+class usb20_hs_wait_remote_wakeup_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_hs_wait_remote_wakeup_cmd)
+  time p_wait_time; // input
+  time p_resume_time; // input
+  int unsigned p_first_frame; // input
+  int unsigned p_status; // output
+  function new(string name="usb20_hs_wait_remote_wakeup_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_hs_wait_remote_wakeup_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_wait_time=src.p_wait_time;
+    p_resume_time=src.p_resume_time;
+    p_first_frame=src.p_first_frame;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_hs_wait_remote_wakeup_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_wait_time!==other.p_wait_time) return 0;
+    if(p_resume_time!==other.p_resume_time) return 0;
+    if(p_first_frame!==other.p_first_frame) return 0;
+    if(p_status!==other.p_status) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.hs_wait_remote_wakeup(p_wait_time,
+      p_resume_time,
+      p_first_frame,
+      p_status);
+    status=p_status;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_hs_wait_remote_wakeup_cmd) usb20_hs_wait_remote_wakeup_seq;

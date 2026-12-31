@@ -716,19 +716,25 @@ interface usb20_responder_if  (
 
   bit hs_suspend_enable,hs_suspended,hs_resume_pending,hs_seen_j;
   wire hs_full_speed_term=hs_suspended && !hs_resume_pending;
-  longint unsigned hs_suspends=0,hs_resumes=0;
+  bit hs_wakeup_busy,hs_has_suspend_j;
+  longint unsigned hs_suspends=0,hs_resumes=0,hs_wakeup_signals=0;
   logic [1:0] hs_last_line;
-  realtime hs_line_since;
+  realtime hs_line_since,hs_idle_since;
 
   always @(posedge clk or negedge rst_n) begin
     logic [1:0] line_state;
     line_state={dp_in,dm_in};
     if(rst_n!==1 || !hs_suspend_enable || !high_speed) begin
       hs_suspended=0; hs_resume_pending=0; hs_seen_j=0;
-      hs_last_line='x; hs_line_since=$realtime;
-      if(rst_n!==1) begin hs_suspends=0; hs_resumes=0; end
+      hs_last_line='x; hs_line_since=$realtime; hs_idle_since=$realtime;
+      hs_has_suspend_j=0;
+      if(rst_n!==1) begin hs_suspends=0; hs_resumes=0; hs_wakeup_signals=0; end
     end else if(line_state!==hs_last_line) begin
       if(hs_suspended) begin
+        // The first SE0-to-J transition is the normal idle termination change.
+        if(hs_has_suspend_j || line_state!==2'b10 || hs_last_line!==2'b00)
+          hs_idle_since=$realtime;
+        if(line_state===2'b10) hs_has_suspend_j=1;
         hs_resume_pending=hs_last_line===2'b01 && line_state===2'b00 &&
                           hs_seen_j && $realtime-hs_line_since>=20ms;
         if(line_state===2'b01) hs_seen_j=hs_last_line===2'b10;
@@ -737,6 +743,7 @@ interface usb20_responder_if  (
       hs_last_line=line_state; hs_line_since=$realtime;
     end else if(!hs_suspended && line_state===2'b00 && $realtime-hs_line_since>=3ms) begin
       hs_suspended=1; hs_suspends++; hs_seen_j=0;
+      hs_has_suspend_j=0; hs_idle_since=hs_line_since;
     end else if(hs_resume_pending && line_state===2'b00 && $realtime-hs_line_since>=1334ns) begin
       hs_suspended=0; hs_resume_pending=0; hs_resumes++; hs_line_since=$realtime;
     end
@@ -763,6 +770,29 @@ interface usb20_responder_if  (
     end join
     link.oe=0; fs_wakeup_busy=0;
     if(done && rst_n===1) begin fs_wakeup_signals++; status=0; end
+    else status=4;
+  endtask
+
+  task automatic hs_request_remote_wakeup(input time pulse_time,output int unsigned status);
+    bit done;
+    status=1;
+    if($isunknown(pulse_time) || pulse_time<1ms || pulse_time>15ms) return;
+    if(rst_n!==1) begin status=4; return; end
+    if(!running || !high_speed || !hs_suspend_enable || !hs_suspended || hs_resume_pending ||
+       !remote_wakeup_enabled || hs_wakeup_busy || link.oe!==0 ||
+       {dp_in,dm_in}!==2'b10 || hs_last_line!==2'b10 ||
+       $realtime-hs_idle_since<5ms) begin status=2; return; end
+    hs_wakeup_busy=1;
+    {link.dp_out,link.dm_out}=2'b01; link.oe=1;
+    fork begin
+      fork
+        begin #(pulse_time); done=1; end
+        wait(rst_n!==1);
+      join_any
+      disable fork;
+    end join
+    link.oe=0; hs_wakeup_busy=0;
+    if(done && rst_n===1) begin hs_wakeup_signals++; status=0; end
     else status=4;
   endtask
 

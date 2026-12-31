@@ -6,7 +6,7 @@ The device enters suspend after three milliseconds of continuous High-speed idle
 
 The host then emits one SOF per 125 microseconds for 80 microframes. Its frame number advances every eight microframes modulo 2048. This supplies the ten-millisecond recovery interval before another transaction. Status 0 means signaling completed, 1 means invalid setup or parameters, 2 means an invalid idle wait and 4 means reset. The responder exposes `hs_suspended`, `hs_suspends` and `hs_resumes` independently. Set the watchdog to cover the entire operation.
 
-Use the Full-Speed APIs on Full-Speed links. High-Speed device-initiated wakeup and hub propagation are separate scope. Use an electrical harness for analog signaling and termination measurements. See [USB 2.0 sections 7.1.7.6 and 7.1.7.7](https://www.alsa-project.org/files/pub/datasheets/usb/usb_20.pdf#page=183).
+Use the Full-Speed APIs on Full-Speed links. A direct High-Speed link also supports device-initiated wakeup through a separate service. Hub propagation requires a separate topology. Use an electrical harness for analog signaling and termination measurements. See [USB 2.0 sections 7.1.7.6 and 7.1.7.7](https://www.alsa-project.org/files/pub/datasheets/usb/usb_20.pdf#page=183).
 
 
 ~~~systemverilog
@@ -41,3 +41,7 @@ Use the Full-Speed APIs on Full-Speed links. High-Speed device-initiated wakeup 
 
 
 Runtime qualification remains NOT_RUN.
+
+## High-speed remote wakeup
+
+See [Support device initiated remote wakeup on direct USB High-speed links](hs_remote_wakeup.md). Runtime qualification remains NOT_RUN.

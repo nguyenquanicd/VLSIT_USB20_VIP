@@ -1316,6 +1316,22 @@ task automatic fs_suspend_resume(input time quiet_time,resume_time,
 endtask
 
 
+task automatic hs_drive_resume(input time resume_time,input int unsigned first_frame);
+  {dp_out,dm_out}=2'b01; oe=1;
+  #(resume_time); repeat(2) tick();
+  {dp_out,dm_out}=2'b00; hs_full_speed_term=0;
+  // No full-speed J tail. Leave two low-speed bit times for recovery.
+  #1334ns; repeat(2) tick(); oe=0;
+  for(int m=0;m<80;m++) begin
+    realtime started,remaining;
+    started=$realtime;
+    host_packet(5,0,0,(first_frame+m/8)%2048,{});
+    remaining=125us-($realtime-started);
+    if(remaining>0.0) #(remaining);
+  end
+endtask
+
+
 // Direct high-speed host resume. The selected packet speed stays high.
 task automatic hs_suspend_resume(input time quiet_time,resume_time,
     input int unsigned first_frame,output int unsigned status);
@@ -1348,20 +1364,57 @@ task automatic hs_suspend_resume(input time quiet_time,resume_time,
           disable fork;
         end join
         if(quiet) begin
-          {dp_out,dm_out}=2'b01; oe=1;
-          #(resume_time); repeat(2) tick();
-          {dp_out,dm_out}=2'b00; hs_full_speed_term=0;
-          // No full-speed J tail. Leave two low-speed bit times for recovery.
-          #1334ns; repeat(2) tick(); oe=0;
-          for(int m=0;m<80;m++) begin
-            realtime started,remaining;
-            started=$realtime;
-            host_packet(5,0,0,(first_frame+m/8)%2048,{});
-            remaining=125us-($realtime-started);
-            if(remaining>0.0) #(remaining);
-          end
+          hs_drive_resume(resume_time,first_frame);
           status=0;
         end else status=2;
+        hs_full_speed_term=0;
+        done=1;
+      end
+      wait(rst_n!==1);
+    join_any
+    disable fork;
+  end join
+  if(!done || rst_n!==1) begin idle(); status=4; end
+endtask
+
+
+// Arm on a direct high-speed link before the device requests resume.
+task automatic hs_wait_remote_wakeup(input time wait_time,resume_time,
+    input int unsigned first_frame,output int unsigned status);
+  bit detected,done;
+  status=1;
+  if(!high_speed || oe!==0 || hs_full_speed_term ||
+     $isunknown({wait_time,resume_time,first_frame}) ||
+     !wait_time || resume_time<20ms || first_frame>2047) return;
+  if(rst_n!==1) begin status=4; return; end
+  if({dp_in,dm_in}!==2'b00) begin status=2; return; end
+  fork begin
+    fork
+      begin
+        fork begin
+          fork
+            begin #3ms; hs_full_speed_term=1; wait(1'b0); end
+            begin
+              wait({dp_in,dm_in}!==2'b00);
+              if({dp_in,dm_in}===2'b10) begin
+                wait({dp_in,dm_in}!==2'b10);
+                if({dp_in,dm_in}===2'b01 && hs_full_speed_term) begin
+                  fork begin
+                    fork
+                      begin #2500ns; tick(); detected={dp_in,dm_in}===2'b01; end
+                      wait({dp_in,dm_in}!==2'b01);
+                    join_any
+                    disable fork;
+                  end join
+                end
+              end
+              status=detected?0:2;
+            end
+            begin #(wait_time); status=3; end
+          join_any
+          disable fork;
+        end join
+        if(detected) hs_drive_resume(resume_time,first_frame);
         hs_full_speed_term=0;
         done=1;
       end
