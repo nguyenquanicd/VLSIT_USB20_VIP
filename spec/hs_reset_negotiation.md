@@ -13,7 +13,7 @@ The harness models reset SE0 through `host.hs_reset_probe`. Drive it at a streng
 
 Status 0 returns high-speed, 2 returns full-speed, 1 indicates invalid arguments or host ownership, 3 indicates missing or unexpected idle after release, and 4 indicates fixture reset during the service. Set the sequencer watchdog above the whole reset and recovery interval.
 
-This service drives the complete negotiation on a direct digital link. The existing chirp stimulus and detection APIs remain available as individual operations. High-speed downstream hub repeater support and analog termination characterization remain separate scope items. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), section 7.1.7.5 and Table 7-13.
+This service drives the complete negotiation on a direct digital link. The existing chirp stimulus and detection APIs remain available as individual operations. The optional downstream hub repeater uses this handshake with non-root reset timing. Analog termination characterization remains separate. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), section 7.1.7.5 and Table 7-13.
 
 ~~~systemverilog
 
@@ -55,3 +55,7 @@ This service drives the complete negotiation on a direct digital link. The exist
 
 
 Runtime qualification remains NOT_RUN.
+
+## High-speed downstream repeater ports
+
+See [Add negotiated high-speed USB downstream repeater ports](hub_hs_port.md). Runtime qualification remains NOT_RUN.

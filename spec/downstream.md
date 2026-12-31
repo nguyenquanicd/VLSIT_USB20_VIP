@@ -69,3 +69,7 @@ See [Detect USB hub port attachment and speed](hub_hot_plug.md). Runtime qualifi
 ## Transaction translator recovery
 
 See [Implement USB hub transaction translator recovery](hub_tt_recovery.md). Runtime qualification remains NOT_RUN.
+
+## High-speed downstream repeater ports
+
+See [Add negotiated high-speed USB downstream repeater ports](hub_hs_port.md). Runtime qualification remains NOT_RUN.

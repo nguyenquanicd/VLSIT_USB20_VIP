@@ -277,6 +277,8 @@ interface usb20_responder_if  (
   port_action_t pending_port_action=PORT_ACTION_NONE;
   int pending_port;
   bit [127:1] port_low_speed, port_suspended, port_resuming, port_suspend_change;
+  bit [127:1] port_high_speed;
+  wire [127:1] port_hs_present;
   bit [127:1] port_resetting,port_disabled,port_reset_change,port_enable_change;
   bit [127:1] port_detect_connection,port_connected,port_connection_change;
   time recovery_until[128];
@@ -475,6 +477,7 @@ interface usb20_responder_if  (
         status_word[2]=port_suspended[port_no];
         status_word[4]=port_resetting[port_no];
         status_word[9]=port_connected[port_no] && port_low_speed[port_no];
+        status_word[10]=status_word[1] && port_high_speed[port_no];
         change_word=0;
         change_word[0]=port_connection_change[port_no];
         change_word[1]=port_enable_change[port_no];
@@ -596,12 +599,14 @@ interface usb20_responder_if  (
     port_suspended[port_no]=0;
     port_resuming[port_no]=0;
     recovery_until[port_no]=0;
+    port_high_speed[port_no]=0;
     if(connected) port_low_speed[port_no]=slow;
     discard_port_work(port_no);
   endfunction
 
   function automatic void power_down_port(input int port_no);
     port_powered[port_no]=0;
+    port_high_speed[port_no]=0;
     port_connected[port_no]=0;
     port_connection_change[port_no]=0;
     port_disabled[port_no]=1;
@@ -725,7 +730,7 @@ interface usb20_responder_if  (
     foreach(port_work[port_no]) begin
       if(!forward_sof.exists(port_no) || !forward_sof[port_no] ||
          port_suspended[port_no] || port_resetting[port_no] ||
-         port_disabled[port_no]) continue;
+         port_disabled[port_no] || port_high_speed[port_no]) continue;
       marker=new(); marker.side.push_back(5); marker.address=frame;
       marker.epoch=reset_epoch; marker.ticket=sof_generation;
       port_work[port_no].put(marker);
@@ -814,7 +819,8 @@ interface usb20_responder_if  (
     end
     pid=info[0]; rd=pid==9; addr=bytes[0][6:0]; ep=bytes[0][10:7];
     route=route_key(port_no,addr,ep,rd);
-    if(tt_stopped[port_no] || (port_work.exists(port_no) && port_routes_paused(port_no))) begin
+    if(tt_stopped[port_no] || port_high_speed[port_no] ||
+       (port_work.exists(port_no) && port_routes_paused(port_no))) begin
       if(complete) send_packet(6,{});
       else if(!rd) begin
         link.capture_frame(bytes,info,rc);
@@ -976,7 +982,7 @@ interface usb20_responder_if  (
     hub_status_packet.delete();
     port_suspended='0; port_resuming='0; port_suspend_change='0;
     port_resetting='0; port_reset_change='0; port_enable_change='0;
-    port_connected='0; port_connection_change='0;
+    port_connected='0; port_connection_change='0; port_high_speed='0;
     port_disabled=port_detect_connection;
     foreach(port_work[i]) port_connected[i]=!port_detect_connection[i];
     overcurrent_inputs='0; switch_faults='0; port_overcurrent='0;
@@ -1494,7 +1500,8 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
                        parameter int unsigned TIMEOUT_BITS=0,
                        parameter bit STREAM_ISO=1,parameter bit FORWARD_SOF=1,
                        parameter int unsigned ISO_LEAD_BITS=64,
-                       parameter bit DETECT_CONNECTION=0,parameter bit AUTO_SPEED=0)
+                       parameter bit DETECT_CONNECTION=0,parameter bit AUTO_SPEED=0,
+                       parameter bit HS_CAPABLE=0)
     (usb20_responder_if hub,input logic bit_clk,
      input wire dp_in,dm_in,output wire dp_out,dm_out,oe);
   timeunit 1ns; timeprecision 1ps;
@@ -1583,16 +1590,24 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
     repeat(2) bus.tick();
   endtask
 
+  task automatic end_port_resume();
+    bus.dp_out=0; bus.dm_out=0;
+    if(hub.port_high_speed[PORT_NO]) begin
+      #1334ns;
+    end else begin
+      repeat(low_speed?2:16) bus.tick();
+      bus.dp_out=1; bus.dm_out=0;
+      repeat(low_speed?1:8) bus.tick();
+    end
+  endtask
+
   task automatic resume_port();
     bus.tick();
     bus.oe=1; bus.dp_out=0; bus.dm_out=1;
     #20ms;
     bus.tick();
     hub.port_suspend_change[PORT_NO]=1;
-    bus.dp_out=0; bus.dm_out=0;
-    repeat(low_speed?2:16) bus.tick();
-    bus.dp_out=1; bus.dm_out=0;
-    repeat(low_speed?1:8) bus.tick();
+    end_port_resume();
     bus.oe=0;
     hub.recovery_until[PORT_NO]=$time+10ms;
     hub.port_suspended[PORT_NO]=0;
@@ -1619,10 +1634,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
       remaining=20ms-($realtime-started);
       if(remaining>0.0) #(remaining);
       bus.tick();
-      bus.dp_out=0; bus.dm_out=0;
-      repeat(low_speed?2:16) bus.tick();
-      bus.dp_out=1; bus.dm_out=0;
-      repeat(low_speed?1:8) bus.tick();
+      end_port_resume();
       bus.oe=0;
       hub.recovery_until[PORT_NO]=$time+10ms;
       if(selective_origin) begin
@@ -1685,9 +1697,13 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
   wire receiver_enabled=bus.oe===1'b0 && hub.rst_n===1 && hub.port_powered[PORT_NO] &&
                         !hub.port_resetting[PORT_NO] && !hub.port_resuming[PORT_NO];
   wire connect_candidate=receiver_enabled &&
+      (!HS_CAPABLE || hub.port_hs_present[PORT_NO]===1'b1) &&
       (((AUTO_SPEED || !LOW_SPEED) && raw_pins===2'b10) ||
        ((AUTO_SPEED || LOW_SPEED) && raw_pins===2'b01));
-  wire disconnect_candidate=receiver_enabled && (raw_pins===2'b00 || raw_pins===2'b11);
+  wire disconnect_candidate=receiver_enabled &&
+      (HS_CAPABLE && hub.port_high_speed[PORT_NO]?
+       hub.port_hs_present[PORT_NO]===1'b0:
+       (raw_pins===2'b00 || raw_pins===2'b11));
   realtime disconnect_guard_until;
 
   always @(posedge hub.port_disabled[PORT_NO] or posedge hub.port_suspended[PORT_NO]
@@ -1737,13 +1753,22 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
   endtask
 
   task automatic drive_port_reset();
+    int unsigned reset_status;
     bus.tick();
-    bus.dp_out=0; bus.dm_out=0; bus.oe=1;
-    #10ms;
-    bus.tick();
-    bus.oe=0;
-    bus.tick();
-    if({bus.dp_in,bus.dm_in}===2'b10) begin
+    if(HS_CAPABLE && !low_speed) begin
+      bus.high_speed=hub.port_high_speed[PORT_NO];
+      bus.host_reset_negotiate(10ms,0,reset_status,0);
+      if(hub.port_hs_present[PORT_NO]!==1'b1) reset_status=3;
+      hub.port_high_speed[PORT_NO]=reset_status==0;
+    end else begin
+      bus.dp_out=0; bus.dm_out=0; bus.oe=1;
+      #10ms;
+      bus.tick();
+      bus.oe=0;
+      bus.tick();
+      reset_status=({bus.dp_in,bus.dm_in}===2'b10) ? 2 : 3;
+    end
+    if(reset_status inside {0,2}) begin
       hub.recovery_until[PORT_NO]=$time+10ms;
       hub.port_disabled[PORT_NO]=0;
       hub.port_reset_change[PORT_NO]=1;
@@ -1790,6 +1815,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
       hub.tt_active.delete(PORT_NO);
       bus.iso_rx=null;
       bus.idle();
+      if(!hub.port_high_speed[PORT_NO]) bus.high_speed=0;
     end
   endtask
 
@@ -1814,4 +1840,37 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
       disable fork;
     end
   end
+endmodule
+
+
+// Digital HS repeater. Direction indications belong to the fixture PHY boundary.
+module usb20_hs_hub_port #(
+    parameter int PORT_NO=1,parameter int unsigned TIMEOUT_BITS=0,
+    parameter bit STREAM_ISO=1,parameter bit FORWARD_SOF=1)
+    (usb20_responder_if hub,input logic fs_bit_clk,
+     input wire device_present,upstream_dp,upstream_dm,upstream_oe,
+     input wire device_dp,device_dm,device_oe,
+     output wire down_dp,down_dm,down_oe,reset_probe,
+     output wire return_dp,return_dm,return_oe);
+  wire port_dp,port_dm,port_oe;
+  wire native_enabled=hub.rst_n===1 && hub.split_hub && hub.high_speed &&
+      hub.port_powered[PORT_NO] && hub.port_connected[PORT_NO] &&
+      hub.port_high_speed[PORT_NO] && !hub.port_disabled[PORT_NO] &&
+      !hub.port_suspended[PORT_NO] && !hub.port_resuming[PORT_NO] &&
+      !hub.port_resetting[PORT_NO] && !hub.hs_suspended && device_present===1'b1;
+  wire forward_native=native_enabled && upstream_oe===1'b1 && device_oe===1'b0;
+
+  usb20_tt_port #(.PORT_NO(PORT_NO),.TIMEOUT_BITS(TIMEOUT_BITS),
+      .STREAM_ISO(STREAM_ISO),.FORWARD_SOF(FORWARD_SOF),.AUTO_SPEED(1),.HS_CAPABLE(1))
+      port_controller(hub,fs_bit_clk,device_dp,device_dm,port_dp,port_dm,port_oe);
+
+  assign hub.port_hs_present[PORT_NO]=device_present;
+  assign reset_probe=port_controller.bus.hs_reset_probe;
+  assign down_oe=port_oe || forward_native;
+  assign down_dp=port_oe?port_dp:upstream_dp;
+  assign down_dm=port_oe?port_dm:upstream_dm;
+  assign return_oe=native_enabled && !port_oe && device_oe===1'b1 &&
+                   upstream_oe===1'b0 && hub.oe===1'b0;
+  assign return_dp=device_dp;
+  assign return_dm=device_dm;
 endmodule

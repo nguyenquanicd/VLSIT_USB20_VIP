@@ -137,3 +137,7 @@ See [Propagate USB hub global resume and downstream wake](hub_global_resume.md).
 ## High-speed reset and chirp negotiation
 
 See [Negotiate USB high speed during direct port reset](hs_reset_negotiation.md). Runtime qualification remains NOT_RUN.
+
+## High-speed downstream repeater ports
+
+See [Add negotiated high-speed USB downstream repeater ports](hub_hs_port.md). Runtime qualification remains NOT_RUN.

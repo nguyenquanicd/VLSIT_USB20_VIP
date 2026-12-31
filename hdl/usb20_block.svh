@@ -513,7 +513,7 @@ endtask
 // Clock units are selected by the harness before entering normal packet traffic.
 // Reset probe drives SE0 through the harness at lower strength than a device chirp.
 task automatic host_reset_negotiate(input time reset_time,input bit root_port,
-                                    output int unsigned status);
+                                    output int unsigned status,input bit emit_recovery=1);
   bit found,done,peer_idle;
   realtime started,k_started,remaining,interval;
   int unsigned pairs;
@@ -560,7 +560,7 @@ task automatic host_reset_negotiate(input time reset_time,input bit root_port,
         #125ns;
         peer_idle={dp_in,dm_in}===(found?2'b00:2'b10);
         interval=found?125us:1ms;
-        if(peer_idle) begin
+        if(peer_idle && emit_recovery) begin
           for(int i=0;i<(found?80:10);i++) begin
             started=$realtime;
             host_packet(5,0,0,found?i/8:i,{});

@@ -11,7 +11,7 @@ Enable `hub_global_resume_enable` along with `split_hub`, `high_speed` and `hs_s
 
 Before accepting downstream wake, configure the hub for remote wakeup and set DEVICE_REMOTE_WAKEUP. The attached device must also be armed according to its own capability and configuration. The host can use `hs_wait_remote_wakeup` to listen and take over, or `hs_suspend_resume` for host-initiated signaling. Keep the normal upstream SOF cadence active during recovery. Each resumed port gates translated data for 10 ms after its own end-of-resume sequence.
 
-A translator transaction still active when global suspend starts is canceled and can be reissued after recovery. Valid host software normally drains outstanding transfers before suspending. Ports whose local resume was already in progress may finish that signaling independently. This mode models a high-speed upstream hub with full-speed or low-speed downstream ports. High-speed downstream negotiation and cascading through a full-speed upstream hub are outside this path. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.7, 11.5.1 and 11.9.
+A translator transaction still active when global suspend starts is canceled and can be reissued after recovery. Valid host software normally drains outstanding transfers before suspending. Ports whose local resume was already in progress may finish that signaling independently. A high-speed upstream hub can resume full-speed or low-speed downstream ports and high-speed ports using the optional repeater wrapper. Cascading through a full-speed upstream hub remains outside this path. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.7, 11.5.1 and 11.9.
 
 ~~~systemverilog
 
@@ -62,3 +62,7 @@ A translator transaction still active when global suspend starts is canceled and
 
 
 Runtime qualification remains NOT_RUN.
+
+## High-speed downstream repeater ports
+
+See [Add negotiated high-speed USB downstream repeater ports](hub_hs_port.md). Runtime qualification remains NOT_RUN.
