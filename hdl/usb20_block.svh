@@ -405,6 +405,7 @@ task automatic interrupt_slot(inout periodic_ep e,input iso_shape_t shape,
     input int unsigned ticks_per_slot,ref int unsigned ticks);
   logic [31:0] chunk[$],info[$],out_q[$];
   int unsigned rc,pid,n,cost;
+  if(e.response==14) return;
   cost=transaction_cost(shape.mps);
   if(e.cost_ticks>cost) cost=e.cost_ticks;
   e.response=0;
