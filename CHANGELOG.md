@@ -99,3 +99,7 @@ See [token recovery and bounded IN admission](spec/token_recovery.md) for missin
 ## Bulk scheduling
 
 See [Schedule direct USB bulk pipes round robin with independent retries](spec/bulk_round_robin.md). Runtime qualification remains NOT_RUN.
+
+## Mixed periodic and bulk traffic
+
+See [Schedule direct periodic and bulk USB traffic in one host calendar](spec/mixed_calendar.md). Runtime qualification remains NOT_RUN.

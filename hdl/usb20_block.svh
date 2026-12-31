@@ -321,36 +321,42 @@ endtask
 
 // Period and phase are in frames (FS) or microframes (HS). One descriptor per periodic endpoint.
 typedef usb20_service_types::periodic_ep periodic_ep;
-task automatic run_periodic(inout periodic_ep schedule[$],input int unsigned frames,ticks_per_slot);
-  int ticks,slot_number;
+task automatic periodic_visit(inout periodic_ep schedule[$],input int unsigned frame,ticks_per_slot,
+                              ref int unsigned ticks);
+  int unsigned slot_number,rc;
   logic [31:0] info[$];
-  int unsigned rc;
+  slot_number=high_speed?frame/8:frame;
+  host_packet(5,0,0,slot_number%2048,{});
+  foreach(schedule[j]) begin
+    if(!schedule[j].period) continue;
+    if(frame%schedule[j].period!=schedule[j].phase) continue;
+    if(64'(ticks)+(schedule[j].cost_ticks?schedule[j].cost_ticks:
+          transaction_cost(schedule[j].read_dir?(high_speed?1024:1023):schedule[j].bytes.size()))
+          >ticks_per_slot) begin schedule[j].missed++; continue; end
+    if(schedule[j].iso) begin
+      host_packet(schedule[j].read_dir?9:1,schedule[j].addr,schedule[j].ep,0,{});
+      if(schedule[j].read_dir) begin
+        capture_frame(schedule[j].bytes,info,rc);
+        schedule[j].response=rc||!info.size()?0:info[0];
+      end else begin host_packet(3,0,0,0,schedule[j].bytes); schedule[j].response=3; end
+    end else begin
+      host_transaction(schedule[j].read_dir?9:1,schedule[j].addr,schedule[j].ep,
+        schedule[j].toggle,schedule[j].bytes,schedule[j].response);
+      if(schedule[j].read_dir ? (schedule[j].response inside {3,11}) :
+         (schedule[j].response==2 || (high_speed && schedule[j].response==6))) schedule[j].toggle=!schedule[j].toggle;
+    end
+  end
+endtask
+task automatic run_periodic(inout periodic_ep schedule[$],input int unsigned frames,ticks_per_slot);
+  int unsigned ticks;
   for(int frame=0;frame<frames;frame++) begin
-    ticks=0; slot_number=high_speed?frame/8:frame;
+    ticks=0;
     fork
       begin
         repeat(ticks_per_slot) begin tick(); ticks++; end
       end
       begin
-        host_packet(5,0,0,slot_number%2048,{});
-        foreach(schedule[j]) begin
-          if(!schedule[j].period) continue;
-          if(frame%schedule[j].period!=schedule[j].phase) continue;
-          if(ticks+(schedule[j].cost_ticks?schedule[j].cost_ticks:
-                transaction_cost(schedule[j].read_dir?(high_speed?1024:1023):schedule[j].bytes.size()))
-                >ticks_per_slot) begin schedule[j].missed++; continue; end
-          if(schedule[j].iso) begin
-            host_packet(schedule[j].read_dir?9:1,schedule[j].addr,schedule[j].ep,0,{});
-            if(schedule[j].read_dir) begin
-              capture_frame(schedule[j].bytes,info,rc);
-              schedule[j].response=rc||!info.size()?0:info[0];
-            end else begin host_packet(3,0,0,0,schedule[j].bytes); schedule[j].response=3; end
-          end else begin
-            host_transaction(schedule[j].read_dir?9:1,schedule[j].addr,schedule[j].ep,
-              schedule[j].toggle,schedule[j].bytes,schedule[j].response);
-            if(schedule[j].response inside {2,3,11}) schedule[j].toggle=!schedule[j].toggle;
-          end
-        end
+        periodic_visit(schedule,frame,ticks_per_slot,ticks);
       end
     join
   end
@@ -897,7 +903,9 @@ endtask
 
 // One pending transfer per directed pipe. Retry at the next round so a
 // NAKed endpoint cannot monopolize the link. Reuse the managed toggle table.
-task automatic bulk_round_robin(input bit [6:0] addresses[$],input bit [3:0] endpoints[$],
+task automatic bulk_dispatch(input bit calendar,inout periodic_ep schedule[$],
+    input int unsigned frames,ticks_per_slot,output int unsigned slots_used[$],
+    input bit [6:0] addresses[$],input bit [3:0] endpoints[$],
     input bit reads[$],input int unsigned sizes[$],lengths[$],input bit zlps[$],
     input int unsigned retries,backoff_ticks,inout logic [31:0] bytes[$],
     output int unsigned completed[$],packets[$],codes[$],output bit toggles[$],
@@ -906,11 +914,24 @@ task automatic bulk_round_robin(input bit [6:0] addresses[$],input bit [3:0] end
   int unsigned offsets[$],failed[$];
   int unsigned count,remaining;
   longint unsigned total,attempt_limit;
+  int unsigned slot,cursor,ticks;
+  slots_used.delete(); slot=0; cursor=0;
   completed.delete(); packets.delete(); codes.delete(); toggles.delete();
   owners.delete(); history.delete(); status=1;
   count=addresses.size(); total=0; attempt_limit=0;
   if(!count || endpoints.size()!=count || reads.size()!=count ||
      sizes.size()!=count || lengths.size()!=count || zlps.size()!=count) return;
+  if(calendar) begin
+    if(!frames || !ticks_per_slot) return;
+    foreach(schedule[j]) begin
+      bulk_key_t key;
+      if(schedule[j].addr>127 || !schedule[j].ep || schedule[j].ep>15 ||
+         !schedule[j].period || schedule[j].phase>=schedule[j].period) return;
+      key={schedule[j].addr[6:0],schedule[j].ep[3:0],schedule[j].read_dir};
+      if(seen.exists(key)) return;
+      seen[key]=1;
+    end
+  end
   foreach(addresses[i]) begin
     bulk_key_t key;
     int unsigned slots;
@@ -936,36 +957,81 @@ task automatic bulk_round_robin(input bit [6:0] addresses[$],input bit [3:0] end
     completed.push_back(0); packets.push_back(0); codes.push_back(0);
     toggles.push_back(0); pending.push_back(1); failed.push_back(0);
   end
-  while(remaining) begin
+  while(calendar ? slot<frames : remaining!=0) begin
     bit retry_due;
-    retry_due=0;
-    foreach(addresses[i]) begin
-      logic [31:0] data_q[$],events[$];
-      int unsigned n,done,accepted,rc;
-      bit next_toggle;
-      if(!pending[i]) continue;
-      n=lengths[i]-completed[i];
-      if(n>sizes[i]) n=sizes[i];
-      if(!reads[i]) for(int j=0;j<n;j++)
-        data_q.push_back(bytes[offsets[i]+completed[i]+j]);
-      bulk_transfer(reads[i],addresses[i],endpoints[i],sizes[i],n,0,0,0,
-                    data_q,done,accepted,rc,next_toggle,events);
-      foreach(events[k]) begin owners.push_back(i); history.push_back(events[k]); end
-      toggles[i]=next_toggle;
-      if(reads[i]) for(int j=0;j<done;j++)
-        bytes[offsets[i]+completed[i]+j]=data_q[j];
-      completed[i]+=done; packets[i]+=accepted;
-      if(rc==3 && failed[i]<retries) begin
-        failed[i]++; retry_due=1; continue;
+    int unsigned first;
+    retry_due=0; ticks=0; first=cursor;
+    fork
+      begin
+        if(calendar) repeat(ticks_per_slot) begin tick(); ticks++; end
       end
-      if(!rc) begin
-        failed[i]=0;
-        if(!n) zero[i]=0;
-        if(!(reads[i] && done<sizes[i]) && (completed[i]<lengths[i] || zero[i])) continue;
+      begin
+        if(calendar) periodic_visit(schedule,slot,ticks_per_slot,ticks);
+        for(int unsigned k=0;k<count;k++) begin
+          int unsigned i;
+          logic [31:0] data_q[$],events[$];
+          int unsigned n,done,accepted,rc;
+          bit next_toggle;
+          longint unsigned cost;
+          i=(first+k)%count;
+          if(!pending[i]) continue;
+          cost=transaction_cost(sizes[i]);
+          if(high_speed && !reads[i]) cost+=transaction_cost(0);
+          if(calendar && ticks+cost>ticks_per_slot) continue;
+          cursor=(i+1)%count;
+          n=lengths[i]-completed[i];
+          if(n>sizes[i]) n=sizes[i];
+          if(!reads[i]) for(int j=0;j<n;j++)
+            data_q.push_back(bytes[offsets[i]+completed[i]+j]);
+          bulk_transfer(reads[i],addresses[i],endpoints[i],sizes[i],n,0,0,0,
+                        data_q,done,accepted,rc,next_toggle,events);
+          foreach(events[k]) begin if(calendar) slots_used.push_back(slot); owners.push_back(i); history.push_back(events[k]); end
+          toggles[i]=next_toggle;
+          if(reads[i]) for(int j=0;j<done;j++)
+            bytes[offsets[i]+completed[i]+j]=data_q[j];
+          completed[i]+=done; packets[i]+=accepted;
+          if(rc==3 && failed[i]<retries) begin
+            failed[i]++; retry_due=1; continue;
+          end
+          if(!rc) begin
+            failed[i]=0;
+            if(!n) zero[i]=0;
+            if(!(reads[i] && done<sizes[i]) && (completed[i]<lengths[i] || zero[i])) continue;
+          end
+          pending[i]=0; remaining--; codes[i]=rc;
+          if(rc && !status) status=rc;
+        end
       end
-      pending[i]=0; remaining--; codes[i]=rc;
-      if(rc && !status) status=rc;
-    end
-    if(retry_due) repeat(backoff_ticks) tick();
+    join
+    if(!calendar && retry_due) repeat(backoff_ticks) tick();
+    if(calendar) slot++;
   end
+  foreach(pending[i]) if(pending[i]) begin
+    codes[i]=100;
+    if(!status) status=100;
+  end
+endtask
+
+task automatic bulk_round_robin(input bit [6:0] addresses[$],input bit [3:0] endpoints[$],
+    input bit reads[$],input int unsigned sizes[$],lengths[$],input bit zlps[$],
+    input int unsigned retries,backoff_ticks,inout logic [31:0] bytes[$],
+    output int unsigned completed[$],packets[$],codes[$],output bit toggles[$],
+    output int unsigned owners[$],output logic [31:0] history[$],output int unsigned status);
+  periodic_ep unused[$];
+  int unsigned ignored[$];
+  bulk_dispatch(0,unused,0,0,ignored,
+      addresses,endpoints,reads,sizes,lengths,zlps,retries,backoff_ticks,bytes,
+      completed,packets,codes,toggles,owners,history,status);
+endtask
+
+task automatic mixed_calendar(inout periodic_ep schedule[$],input int unsigned frames,ticks_per_slot,
+    output int unsigned slots_used[$],
+    input bit [6:0] addresses[$],input bit [3:0] endpoints[$],
+    input bit reads[$],input int unsigned sizes[$],lengths[$],input bit zlps[$],
+    input int unsigned retries,inout logic [31:0] bytes[$],
+    output int unsigned completed[$],packets[$],codes[$],output bit toggles[$],
+    output int unsigned owners[$],output logic [31:0] history[$],output int unsigned status);
+  bulk_dispatch(1,schedule,frames,ticks_per_slot,slots_used,
+      addresses,endpoints,reads,sizes,lengths,zlps,retries,0,bytes,
+      completed,packets,codes,toggles,owners,history,status);
 endtask

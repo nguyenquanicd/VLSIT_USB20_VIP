@@ -32,3 +32,7 @@ This full-speed example sends two OUT packets plus a ZLP and requests up to thre
 
 
 Runtime qualification remains NOT_RUN.
+
+## Mixed periodic and bulk traffic
+
+See [Schedule direct periodic and bulk USB traffic in one host calendar](mixed_calendar.md). Runtime qualification remains NOT_RUN.
