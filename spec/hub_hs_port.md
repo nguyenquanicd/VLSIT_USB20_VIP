@@ -8,7 +8,7 @@ Connect reset_probe to pull-strength zero on each downstream pin during chirp so
 
 Native ports receive upstream SOFs directly. The host supplies the 10 ms reset recovery interval before sending data transactions to the newly reset port. A high-speed port uses the SE0 end-of-resume interval without a full-speed J tail. Global resume and remote wake use the existing hub controls.
 
-The model uses explicit transmit-direction indications and digital detach signaling. The high-speed microframe guard isolates ports that babble through EOF2. Analog repeated-waveform limits and the full-speed upstream repeater path remain open. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.5, 11.1.2, 11.7 and 11.8.2.
+The model uses explicit transmit-direction indications and digital detach signaling. The high-speed microframe guard isolates ports that babble through EOF2. The full-speed upstream repeater uses its own port wrapper. Analog repeated-waveform limits remain open. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.5, 11.1.2, 11.7 and 11.8.2.
 
 ~~~systemverilog
 
@@ -75,3 +75,7 @@ Runtime qualification remains NOT_RUN.
 ## High-speed hub EOF and babble isolation
 
 See [Isolate USB high-speed hub babble at microframe EOF](hub_hs_babble.md). Runtime qualification remains NOT_RUN.
+
+## Full-speed hub and low-speed PRE
+
+See [Repeat full and low speed USB traffic through a full-speed hub](hub_fs_repeater.md). Runtime qualification remains NOT_RUN.

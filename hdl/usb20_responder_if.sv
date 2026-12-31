@@ -41,7 +41,12 @@ interface usb20_responder_if  (
   endtask
 
   usb20_if link(clk,rst_n);
-  bit high_speed=0,split_hub=0;
+  bit high_speed=0,split_hub=0,fs_repeater_enable=0;
+  bit fs_pre_active,fs_pre_payload;
+  wire [127:1] fs_ls_returning;
+  function automatic bit hub_class_active();
+    return high_speed?split_hub:fs_repeater_enable;
+  endfunction
   bit [6:0] hub_address=1;
   assign link.dp_in=dp_in;
   assign link.dm_in=dm_in;
@@ -91,7 +96,7 @@ interface usb20_responder_if  (
   function automatic bit try_post_in(input packet response);
     packet copy;
     if(response==null) return 0;
-    if(!response.id || response.id>15 || (split_hub && response.id==hub_status_ep)) return 0;
+    if(!response.id || response.id>15 || (hub_class_active() && response.id==hub_status_ep)) return 0;
     if(high_speed && !iso_in[response.id]) begin
       bit [11:0] key;
       key={device_address[6:0],response.id[3:0],1'b1};
@@ -112,7 +117,7 @@ interface usb20_responder_if  (
       input logic [31:0] bytes[$],input bit append_zlp=0);
     packet part;
     longint unsigned needed;
-    if(!ep || ep>15 || (split_hub && ep==hub_status_ep) || iso_in[ep] ||
+    if(!ep || ep>15 || (hub_class_active() && ep==hub_status_ep) || iso_in[ep] ||
        (high_speed?mps!=512:!(mps inside {8,16,32,64}))) return 0;
     foreach(bytes[i]) if($isunknown(bytes[i]) || bytes[i]>255) return 0;
     needed=(64'(bytes.size())+mps-1)/mps;
@@ -439,7 +444,7 @@ interface usb20_responder_if  (
     tt_index=setup[4];
     value={setup[3][7:0],setup[2][7:0]};
     length={setup[7][7:0],setup[6][7:0]};
-    if(!configuration || setup[5] ||
+    if(!split_hub || !high_speed || !configuration || setup[5] ||
        (tt_shared?tt_index!=1:!valid_hub_port(tt_index))) begin
       stalled[0]=1;
       return;
@@ -743,13 +748,14 @@ interface usb20_responder_if  (
 
   task automatic accept_sof(input bit [10:0] frame,input realtime sop);
     packet marker;
-    record_hs_sof(sop);
+    if(high_speed) record_hs_sof(sop);
     if(frame_seen && frame_number==frame) return;
     frame_seen=1; frame_number=frame; sof_generation++;
     foreach(port_work[port_no]) begin
       if(!forward_sof.exists(port_no) || !forward_sof[port_no] ||
          port_suspended[port_no] || port_resetting[port_no] ||
-         port_disabled[port_no] || port_high_speed[port_no]) continue;
+         port_disabled[port_no] || port_high_speed[port_no] ||
+         (!high_speed && !port_low_speed[port_no])) continue;
       marker=new(); marker.side.push_back(5); marker.address=frame;
       marker.epoch=reset_epoch; marker.ticket=sof_generation;
       port_work[port_no].put(marker);
@@ -997,6 +1003,7 @@ interface usb20_responder_if  (
     iso_boundary(1);
     saved_token=0; frame_seen=0; translating.delete();
     hs_sof_seen=0; hs_microframe_locked=0; hs_return_cutoff=0;
+    fs_pre_active=0; fs_pre_payload=0;
     foreach(hs_babble_events[i]) hs_babble_events[i]=0;
     tt_stopped='0; tt_wire_busy='0; tt_active.delete(); tt_held.delete();
     pending_port_action=PORT_ACTION_NONE;
@@ -1021,6 +1028,25 @@ interface usb20_responder_if  (
 
   // OUT endpoint admission policy for the high-speed PING protocol.
   bit [15:0] ping_busy=0;
+  task automatic handle_fs_pre();
+    fs_pre_active=1;
+    fork begin
+      fork
+        begin
+          wait({dp_in,dm_in}===2'b10);
+          wait({dp_in,dm_in}===2'b01);
+          fs_pre_payload=1;
+          wait({dp_in,dm_in}===2'b00);
+          wait({dp_in,dm_in}===2'b10);
+        end
+        #150us;
+      join_any
+      disable fork;
+    end join
+    fs_pre_payload=0;
+    fs_pre_active=0;
+  endtask
+
   task automatic respond();
     packet q,r;
     logic [31:0] payload[$],info[$];
@@ -1029,6 +1055,8 @@ interface usb20_responder_if  (
     bit periodic_out;
     realtime sop;
     link.high_speed=high_speed;
+    link.fs_pre_decode=fs_repeater_enable && !high_speed;
+    if(link.fs_pre_decode) wait((|fs_ls_returning)!==1'b1);
     if(saved_token) begin
       saved_token=0; rc=0;
       payload.push_back(saved_word); info.push_back(saved_pid);
@@ -1037,17 +1065,21 @@ interface usb20_responder_if  (
       link.capture_frame(payload,info,rc);
       sop=link.last_packet_sop;
     end
+    if(!rc && info.size() && info[0]==12 && link.fs_pre_decode) begin
+      handle_fs_pre();
+      return;
+    end
     if(rc || !info.size() || !payload.size()) return;
     pid=info[0]; ep=payload[0][10:7];
     if(split_hub && high_speed && pid==8) begin split_service(payload[0]); return; end
     if(pid==5) begin
       iso_boundary(1);
-      if(split_hub && high_speed) accept_sof(payload[0][10:0],sop);
+      if(hub_class_active()) accept_sof(payload[0][10:0],sop);
       else frame_number=payload[0];
       return;
     end
     if(payload[0][6:0]!=device_address &&
-       !(split_hub && high_speed && !device_address && payload[0][6:0]==hub_address &&
+       !(hub_class_active() && !device_address && payload[0][6:0]==hub_address &&
          (ep==0 || (pid==9 && ep==hub_status_ep)))) return;
     interrupt_key={device_address[6:0],ep[3:0],1'b0};
     periodic_out=ep!=0 && high_speed && !iso_out[ep] &&
@@ -1068,7 +1100,7 @@ interface usb20_responder_if  (
       notify_request(q);
       if(!interfaces.enabled(1,ep)) return;
       if(stalled[ep] || halt_in[ep]) begin send_packet(14,{}); return; end
-      if(split_hub && high_speed && ep && ep==hub_status_ep) begin
+      if(hub_class_active() && ep && ep==hub_status_ep) begin
         if(configuration) send_hub_status(ep);
         return;
       end
@@ -1132,9 +1164,9 @@ interface usb20_responder_if  (
         pending_remote_wakeup=-1;
         pending_interface=-1;
         pending_port_action=PORT_ACTION_NONE;
-        if(split_hub && high_speed && (payload[0] inside {8'h23,8'ha3}))
+        if(hub_class_active() && (payload[0] inside {8'h23,8'ha3}))
           port_class_setup(payload);
-        else if(split_hub && high_speed && (payload[0] inside {8'ha0,8'h20}))
+        else if(hub_class_active() && (payload[0] inside {8'ha0,8'h20}))
           hub_class_setup(payload);
         else if(payload[0][6:5]==1) class_setup(payload);
         else if(payload[0][6:5]!=0) stalled[0]=1;
@@ -1428,6 +1460,8 @@ interface usb20_responder_if  (
         disable fork;
       end join
       // Release any partial packet without resetting USB address or toggles.
+      fs_pre_active=0;
+      fs_pre_payload=0;
       link.idle();
     end
   endtask
@@ -1681,7 +1715,8 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
   wire global_suspend=hub.split_hub && hub.high_speed &&
                       hub.hub_global_resume_enable && hub.hs_suspended;
   wire global_resume_k=hub.hub_global_k && hub.hub_global_targets[PORT_NO];
-  wire remote_wake_k=hub.split_hub && hub.high_speed && hub.port_connected[PORT_NO] &&
+  wire remote_wake_k=(hub.high_speed?hub.split_hub:
+                     hub.fs_repeater_enable && !hub.fs_suspended) && hub.port_connected[PORT_NO] &&
                      !hub.port_disabled[PORT_NO] && !hub.port_resuming[PORT_NO] &&
                      (global_suspend?!hub.hub_global_k:
                       (!hub.hs_suspended && hub.port_suspended[PORT_NO])) &&
@@ -1939,4 +1974,37 @@ module usb20_hs_hub_port #(
                    upstream_oe===1'b0 && hub.oe===1'b0;
   assign return_dp=device_dp;
   assign return_dm=device_dm;
+endmodule
+
+
+// The FS upstream segment uses full-speed polarity for both packet rates.
+module usb20_fs_hub_port #(
+    parameter int PORT_NO=1,parameter bit FORWARD_SOF=1)
+    (usb20_responder_if hub,input logic fs_bit_clk,
+     input wire upstream_dp,upstream_dm,upstream_oe,
+     input wire device_dp,device_dm,device_oe,
+     output wire down_dp,down_dm,down_oe,return_dp,return_dm,return_oe);
+  wire port_dp,port_dm,port_oe;
+  wire low_speed=hub.port_low_speed[PORT_NO];
+  wire enabled=hub.rst_n===1 && hub.fs_repeater_enable && !hub.high_speed &&
+      hub.port_powered[PORT_NO] && hub.port_connected[PORT_NO] &&
+      !hub.port_disabled[PORT_NO] && !hub.port_suspended[PORT_NO] &&
+      !hub.port_resuming[PORT_NO] && !hub.port_resetting[PORT_NO];
+  wire pre_setup=hub.fs_pre_active && !hub.fs_pre_payload;
+  wire forward_host=enabled && device_oe===1'b0 &&
+      (pre_setup || (upstream_oe===1'b1 && (!low_speed || hub.fs_pre_payload)));
+  wire forward_dp=pre_setup?1'b1:upstream_dp;
+  wire forward_dm=pre_setup?1'b0:upstream_dm;
+
+  usb20_tt_port #(.PORT_NO(PORT_NO),.AUTO_SPEED(1),.STREAM_ISO(0),.FORWARD_SOF(FORWARD_SOF))
+      port_controller(hub,fs_bit_clk,device_dp,device_dm,port_dp,port_dm,port_oe);
+
+  assign down_oe=port_oe || forward_host;
+  assign down_dp=port_oe?port_dp:low_speed?forward_dm:forward_dp;
+  assign down_dm=port_oe?port_dm:low_speed?forward_dp:forward_dm;
+  assign return_oe=enabled && !port_oe && device_oe===1'b1 &&
+                   upstream_oe===1'b0 && hub.oe===1'b0 && !hub.fs_suspended;
+  assign return_dp=low_speed?device_dm:device_dp;
+  assign return_dm=low_speed?device_dp:device_dm;
+  assign hub.fs_ls_returning[PORT_NO]=return_oe && low_speed;
 endmodule

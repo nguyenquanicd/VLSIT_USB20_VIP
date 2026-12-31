@@ -71,6 +71,7 @@ class usb20_host_transaction_cmd extends usb20_service_item;
   `uvm_object_utils(usb20_host_transaction_cmd)
   int unsigned p_token; // input
   int unsigned p_addr; // input
+  bit p_low_speed_via_hub; // input
   int unsigned p_ep; // input
   bit p_toggle; // input
   logic [31:0] p_data[$]; // inout
@@ -84,6 +85,7 @@ class usb20_host_transaction_cmd extends usb20_service_item;
     super.do_copy(rhs);
     p_token=src.p_token;
     p_addr=src.p_addr;
+    p_low_speed_via_hub=src.p_low_speed_via_hub;
     p_ep=src.p_ep;
     p_toggle=src.p_toggle;
     p_data=src.p_data;
@@ -93,7 +95,7 @@ class usb20_host_transaction_cmd extends usb20_service_item;
     usb20_host_transaction_cmd other;
     if(!$cast(other,rhs) || other==null) return 0;
     if(p_token!==other.p_token) return 0;
-    if(p_addr!==other.p_addr) return 0;
+    if(p_addr!==other.p_addr || p_low_speed_via_hub!==other.p_low_speed_via_hub) return 0;
     if(p_ep!==other.p_ep) return 0;
     if(p_toggle!==other.p_toggle) return 0;
     if(p_data!==other.p_data) return 0;
@@ -108,7 +110,7 @@ class usb20_host_transaction_cmd extends usb20_service_item;
       p_ep,
       p_toggle,
       p_data,
-      p_response_pid);
+      p_response_pid,p_low_speed_via_hub);
     if(!p_response_pid) status=2;
   endtask
 endclass
@@ -117,6 +119,7 @@ typedef usb20_service_seq #(usb20_host_transaction_cmd) usb20_host_transaction_s
 class usb20_control_request_cmd extends usb20_service_item;
   `uvm_object_utils(usb20_control_request_cmd)
   int unsigned p_addr; // input
+  bit p_low_speed_via_hub; // input
   bit [63:0] p_setup_bytes; // input
   int unsigned p_max_packet; // input
   logic [31:0] p_data[$]; // inout
@@ -129,6 +132,7 @@ class usb20_control_request_cmd extends usb20_service_item;
     if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
     super.do_copy(rhs);
     p_addr=src.p_addr;
+    p_low_speed_via_hub=src.p_low_speed_via_hub;
     p_setup_bytes=src.p_setup_bytes;
     p_max_packet=src.p_max_packet;
     p_data=src.p_data;
@@ -137,7 +141,7 @@ class usb20_control_request_cmd extends usb20_service_item;
   virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
     usb20_control_request_cmd other;
     if(!$cast(other,rhs) || other==null) return 0;
-    if(p_addr!==other.p_addr) return 0;
+    if(p_addr!==other.p_addr || p_low_speed_via_hub!==other.p_low_speed_via_hub) return 0;
     if(p_setup_bytes!==other.p_setup_bytes) return 0;
     if(p_max_packet!==other.p_max_packet) return 0;
     if(p_data!==other.p_data) return 0;
@@ -150,7 +154,7 @@ class usb20_control_request_cmd extends usb20_service_item;
       p_setup_bytes,
       p_max_packet,
       p_data,
-      p_ok);
+      p_ok,p_low_speed_via_hub);
     if(!p_ok) status=2;
   endtask
 endclass

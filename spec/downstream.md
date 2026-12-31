@@ -73,3 +73,7 @@ See [Implement USB hub transaction translator recovery](hub_tt_recovery.md). Run
 ## High-speed downstream repeater ports
 
 See [Add negotiated high-speed USB downstream repeater ports](hub_hs_port.md). Runtime qualification remains NOT_RUN.
+
+## Full-speed hub and low-speed PRE
+
+See [Repeat full and low speed USB traffic through a full-speed hub](hub_fs_repeater.md). Runtime qualification remains NOT_RUN.

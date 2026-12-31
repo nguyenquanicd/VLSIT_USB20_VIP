@@ -78,12 +78,14 @@ int unsigned capture_timeout=0;
 usb20_service_types::iso_pipe iso_rx;
 realtime last_packet_sop;
 
-task automatic capture_frame(output logic [31:0] words[$],responses[$],output int unsigned status);
+task automatic capture_frame(output logic [31:0] words[$],responses[$],
+                             output int unsigned status,input int unsigned timeout_override=0);
   bit done;
   fork begin
     fork
       begin receive_packet(words,responses,status); done=1; end
-      repeat(capture_timeout?capture_timeout:transaction_cost(1024)+512) tick();
+      repeat(timeout_override?timeout_override:
+             capture_timeout?capture_timeout:transaction_cost(1024)+512) tick();
     join_any
     disable fork;
   end join
@@ -143,6 +145,11 @@ task automatic receive_packet(
       run_len=0;
     end else begin
       stream.push_back(v); run_len=v?run_len+1:0;
+      if(fs_pre_decode && stream.size()==16) begin
+        logic [15:0] pre_header;
+        for(int k=0;k<16;k++) pre_header[k]=stream[k];
+        if(pre_header===16'h3c80) begin responses.push_back(12); return; end
+      end
       if(iso_rx!=null && stream.size()%8==0) begin
         logic [7:0] octet;
         n=stream.size();
@@ -217,11 +224,70 @@ task automatic host_packet(input int unsigned pid,addr,ep,frame_no,input logic [
   host_emit(pid,addr,ep,frame_no,data);
   repeat(2) tick();
 endtask
+task automatic host_emit_pre();
+  const bit [7:0] pid=8'h3c;
+  fs_low_speed_active=0;
+  tick();
+  dp_out=1; dm_out=0; ones=0; oe=1;
+  repeat(7) emit_bit(0);
+  emit_bit(1);
+  for(int i=0;i<8;i++) emit_bit(pid[i]);
+  dp_out=1; dm_out=0;
+  repeat(4) tick();
+  fs_low_speed_active=1;
+  tick();
+endtask
+
+task automatic host_ls_transaction(input int unsigned token,addr,ep,input bit toggle,
+    inout logic [31:0] data[$],output int unsigned response_pid);
+  logic [31:0] bytes[$],info[$];
+  int unsigned status;
+  response_pid=0;
+  if(rst_n!==1 || high_speed || oe!==0 || !(token inside {1,9,13}) ||
+     addr>127 || ep>15 || (token!=9 && data.size()>8) ||
+     (token==13 && (ep || toggle || data.size()!=8))) return;
+  fork begin
+    fork
+      begin
+        host_emit_pre();
+        host_emit(token,addr,ep,0,{});
+        if(token!=9) begin
+          repeat(2) tick();
+          host_emit_pre();
+          host_emit(toggle?11:3,0,0,0,data);
+        end
+        capture_frame(bytes,info,status,160);
+        if(!status && info.size()) begin
+          if(token==9 && info[0] inside {3,11} && bytes.size()<=8) begin
+            repeat(2) tick();
+            host_emit_pre();
+            host_emit(2,0,0,0,{});
+            if(info[0]==(toggle?11:3)) begin
+              data=bytes;
+              response_pid=info[0];
+            end
+          end else if(info[0] inside {2,10,14}) response_pid=info[0];
+        end
+        repeat(2) tick();
+      end
+      wait(rst_n!==1);
+    join_any
+    disable fork;
+  end join
+  fs_low_speed_active=0;
+  oe=0;
+  if(rst_n!==1) response_pid=0;
+endtask
+
 task automatic host_transaction(input int unsigned token,addr,ep,input bit toggle,
-  inout logic [31:0] data[$],output int unsigned response_pid);
+  inout logic [31:0] data[$],output int unsigned response_pid,input bit low_speed_via_hub=0);
   logic [31:0] info[$],bytes[$];
   int unsigned status;
   response_pid=0;
+  if(low_speed_via_hub) begin
+    host_ls_transaction(token,addr,ep,toggle,data,response_pid);
+    return;
+  end
   if(!(token inside {1,9,13}) && !(high_speed && token==4)) return;
   if(token==9 || token==4) host_emit(token,addr,ep,0,{});
   else begin
@@ -238,31 +304,31 @@ task automatic host_transaction(input int unsigned token,addr,ep,input bit toggl
   end else repeat(2) tick();
 endtask
 task automatic control_request(input int unsigned addr,input bit [63:0] setup_bytes,
-  input int unsigned max_packet,inout logic [31:0] data[$],output bit ok);
+  input int unsigned max_packet,inout logic [31:0] data[$],output bit ok,input bit low_speed_via_hub=0);
   logic [31:0] payload[$];
   int unsigned pid,n;
   bit toggle;
   ok=0; toggle=1; n=setup_bytes[63:48];
-  if(!max_packet || (!setup_bytes[7] && n>data.size())) return;
+  if(!max_packet || (low_speed_via_hub && (max_packet!=8 || high_speed)) || (!setup_bytes[7] && n>data.size())) return;
   for(int i=0;i<8;i++) payload.push_back(setup_bytes[8*i+:8]);
-  host_transaction(13,addr,0,0,payload,pid); if(pid!=2) return;
+  host_transaction(13,addr,0,0,payload,pid,low_speed_via_hub); if(pid!=2) return;
   if(setup_bytes[7]) data.delete();
   for(int j=0;j<n;j+=max_packet) begin
     payload.delete();
     if(setup_bytes[7]) begin
-      host_transaction(9,addr,0,toggle,payload,pid);
+      host_transaction(9,addr,0,toggle,payload,pid,low_speed_via_hub);
       if(pid!=(toggle?11:3)) return;
       foreach(payload[k]) if(data.size()<n) data.push_back(payload[k]);
       if(payload.size()<max_packet) break;
     end else begin
       for(int k=j;k<n && k<j+max_packet;k++) payload.push_back(data[k]);
-      host_transaction(1,addr,0,toggle,payload,pid); if(pid!=2) return;
+      host_transaction(1,addr,0,toggle,payload,pid,low_speed_via_hub); if(pid!=2) return;
     end
     toggle=!toggle;
   end
   payload.delete();
-  if(setup_bytes[7] && n) begin host_transaction(1,addr,0,1,payload,pid); ok=pid==2; end
-  else begin host_transaction(9,addr,0,1,payload,pid); ok=pid==11 && payload.size()==0; end
+  if(setup_bytes[7] && n) begin host_transaction(1,addr,0,1,payload,pid,low_speed_via_hub); ok=pid==2; end
+  else begin host_transaction(9,addr,0,1,payload,pid,low_speed_via_hub); ok=pid==11 && payload.size()==0; end
   if(ok && setup_bytes[15:0]==16'h0102 && setup_bytes[31:16]==0)
     reset_bulk_endpoint(addr,setup_bytes[35:32],setup_bytes[39]);
   if(ok && setup_bytes[15:0]==16'h0900) begin

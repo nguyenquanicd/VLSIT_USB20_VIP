@@ -110,6 +110,7 @@ interface usb20_if(input logic clk, rst_n);
   task automatic sample_edge(); @(posedge clk); endtask
   bit high_speed=0;
   bit hs_full_speed_term=0,hs_reset_probe=0;
+  bit fs_low_speed_active=0,fs_pre_decode=0;
   task automatic finish_packet(input bit sof);
     if(high_speed) begin
       dp_out=!dp_out; dm_out=!dp_out; repeat(sof?40:8) tick();
@@ -128,7 +129,7 @@ interface usb20_if(input logic clk, rst_n);
   endtask
   task automatic idle();
     dp_out='0; dm_out='0; oe='0; dp_out=1;
-    hs_full_speed_term=0; hs_reset_probe=0;
+    hs_full_speed_term=0; hs_reset_probe=0; fs_low_speed_active=0;
   endtask
   task automatic transfer(
     input bit [3:0] pid,

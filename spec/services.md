@@ -16,8 +16,8 @@ s.start(agent.sequencer);
 | Sequence | Inputs | In/out | Outputs |
 |---|---|---|---|
 | usb20_host_packet_seq | p_pid, p_addr, p_ep, p_frame_no, p_data | — | — |
-| usb20_host_transaction_seq | p_token, p_addr, p_ep, p_toggle | p_data | p_response_pid |
-| usb20_control_request_seq | p_addr, p_setup_bytes, p_max_packet | p_data | p_ok |
+| usb20_host_transaction_seq | p_token, p_addr, p_ep, p_toggle, p_low_speed_via_hub | p_data | p_response_pid |
+| usb20_control_request_seq | p_addr, p_setup_bytes, p_max_packet, p_low_speed_via_hub | p_data | p_ok |
 | usb20_detect_chirps_seq | p_min_ticks, p_max_ticks, p_timeout_ticks | — | p_locked |
 | usb20_enumerate_device_seq | p_new_addr, p_recovery_ticks | — | p_device_desc, p_config_desc, p_success |
 | usb20_run_periodic_seq | p_frames, p_ticks_per_slot | p_schedule | — |
@@ -145,3 +145,7 @@ See [Add negotiated high-speed USB downstream repeater ports](hub_hs_port.md). R
 ## High-speed hub EOF and babble isolation
 
 See [Isolate USB high-speed hub babble at microframe EOF](hub_hs_babble.md). Runtime qualification remains NOT_RUN.
+
+## Full-speed hub and low-speed PRE
+
+See [Repeat full and low speed USB traffic through a full-speed hub](hub_fs_repeater.md). Runtime qualification remains NOT_RUN.

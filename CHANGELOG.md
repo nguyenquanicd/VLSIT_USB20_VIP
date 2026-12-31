@@ -171,3 +171,7 @@ See [Add negotiated high-speed USB downstream repeater ports](spec/hub_hs_port.m
 ## High-speed hub EOF and babble isolation
 
 See [Isolate USB high-speed hub babble at microframe EOF](spec/hub_hs_babble.md). Runtime qualification remains NOT_RUN.
+
+## Full-speed hub and low-speed PRE
+
+See [Repeat full and low speed USB traffic through a full-speed hub](spec/hub_fs_repeater.md). Runtime qualification remains NOT_RUN.

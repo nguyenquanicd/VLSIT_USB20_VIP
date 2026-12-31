@@ -9,7 +9,7 @@ The digital high-speed repeater tracks the start of every valid upstream SOF, in
 | GET_STATUS and hub interrupt IN | PORT_ENABLE clears, while C_PORT_ENABLE latches and sets the corresponding port bit in the hub interrupt bitmap. Other ports keep their state. |
 | CLEAR_FEATURE(C_PORT_ENABLE) and PORT_RESET | Clearing the change latch acknowledges the fault. A successful reset restores the affected port and renegotiates its speed. |
 
-Read `hub.hs_babble_events[port]` for the per-port detection count. Keep the upstream SOF cadence running. The guard uses decoded SOF timestamps and the digital transmit-direction and idle indications provided to `usb20_hs_hub_port`. It does not model analog elasticity-buffer timing, collision recovery or the full-speed repeater's EOF1-generated EOP. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 11.2.3, 11.2.5 and 11.8.1.
+Read `hub.hs_babble_events[port]` for the per-port detection count. Keep the upstream SOF cadence running. The guard uses decoded SOF timestamps and the digital transmit-direction and idle indications provided to `usb20_hs_hub_port`. Analog elasticity-buffer timing, collision recovery and the full-speed repeater's EOF1-generated EOP remain separate. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 11.2.3, 11.2.5 and 11.8.1.
 
 ~~~systemverilog
 
@@ -81,3 +81,7 @@ Read `hub.hs_babble_events[port]` for the per-port detection count. Keep the ups
 
 
 Runtime qualification remains NOT_RUN.
+
+## Full-speed hub and low-speed PRE
+
+See [Repeat full and low speed USB traffic through a full-speed hub](hub_fs_repeater.md). Runtime qualification remains NOT_RUN.
