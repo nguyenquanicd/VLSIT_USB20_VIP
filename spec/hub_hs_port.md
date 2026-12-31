@@ -79,3 +79,7 @@ See [Isolate USB high-speed hub babble at microframe EOF](hub_hs_babble.md). Run
 ## Full-speed hub and low-speed PRE
 
 See [Repeat full and low speed USB traffic through a full-speed hub](hub_fs_repeater.md). Runtime qualification remains NOT_RUN.
+
+## High-speed test modes and port indicators
+
+See [Add USB high-speed test modes and hub port indicators](hs_test_modes.md). Runtime qualification remains NOT_RUN.

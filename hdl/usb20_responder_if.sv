@@ -71,6 +71,7 @@ interface usb20_responder_if  (
   longint unsigned hub_status_wake_signals;
   bit remote_wakeup_by_config[byte unsigned];
   int pending_remote_wakeup=-1;
+  bit [2:0] device_test_mode,pending_device_test;
   bit fs_wakeup_busy;
   longint unsigned fs_wakeup_signals=0;
 
@@ -161,6 +162,10 @@ interface usb20_responder_if  (
   endfunction
   function automatic void apply_status();
     commit_port_action();
+    if(pending_device_test) begin
+      device_test_mode=pending_device_test;
+      pending_device_test=0;
+    end
     if(pending_address>=0) begin device_address=pending_address; pending_address=-1; end
     if(pending_configuration>=0) begin
       configuration=pending_configuration; pending_configuration=-1;
@@ -169,6 +174,7 @@ interface usb20_responder_if  (
       update_types();
       halt_in=0; halt_out=0; in_toggle[15:1]=0; out_toggle[15:1]=0;
       hub_status_packet.delete();
+      reset_port_indicators();
       reset_hub_power();
       if(split_hub) reset_tt_on_configuration();
     end
@@ -281,10 +287,16 @@ interface usb20_responder_if  (
                 PORT_ACTION_ACK_CONNECTION, PORT_ACTION_POWER_ON, PORT_ACTION_POWER_OFF,
                 PORT_ACTION_ACK_OVERCURRENT, HUB_ACTION_ACK_OVERCURRENT,
                 HUB_ACTION_ACK_LOCAL_POWER, TT_ACTION_CLEAR, TT_ACTION_RESET,
-                TT_ACTION_STOP} port_action_t;
+                TT_ACTION_STOP, PORT_ACTION_TEST, PORT_ACTION_INDICATOR} port_action_t;
   localparam int PORT_RESUME_JOB=0;
   port_action_t pending_port_action=PORT_ACTION_NONE;
   int pending_port;
+  byte unsigned pending_port_selector;
+  int unsigned hub_test_port;
+  bit [2:0] port_test_mode[128];
+  bit [1:0] port_indicator_selector[128];
+  bit hub_has_indicators;
+  wire [127:1] port_test_capable;
   bit [127:1] port_low_speed, port_suspended, port_resuming, port_suspend_change;
   bit [127:1] port_high_speed;
   wire [127:1] port_hs_present,port_repeater_nonidle;
@@ -342,6 +354,7 @@ interface usb20_responder_if  (
     hub_status_ep=ep;
     hub_port_count=count;
     hub_power_model=model_power;
+    hub_has_indicators=bytes[3][7];
     hub_power_mode=bytes[3][1:0];
     hub_overcurrent_mode=bytes[3][4:3];
     switch_rise_time=2ms*bytes[5];
@@ -474,18 +487,49 @@ interface usb20_responder_if  (
     endcase
   endfunction
 
+  function automatic bit hub_port_test_allowed(input int port_no);
+    if(!high_speed || !split_hub || !configuration || hub_test_port ||
+       port_test_capable[port_no]!==1'b1 || !port_powered[port_no] ||
+       port_resetting[port_no] || port_resuming[port_no]) return 0;
+    for(int i=1;i<=127;i++)
+      if(port_connected[i] && !port_disabled[i] && !port_suspended[i]) return 0;
+    return 1;
+  endfunction
+
+  function automatic void reset_port_indicators();
+    foreach(port_indicator_selector[i]) port_indicator_selector[i]=0;
+  endfunction
+
+  // 1=amber, 2=green, 3=off. Selector zero uses the automatic mapping.
+  function automatic bit [1:0] hub_port_indicator(input int port_no);
+    if(!hub_has_indicators || !configuration || upstream_link_suspended())
+      return 3;
+    if(!valid_hub_port(port_no)) return 3;
+    if(port_indicator_selector[port_no]) return port_indicator_selector[port_no];
+    if(port_overcurrent[port_no] || (!port_powered[port_no] && hub_overcurrent)) return 1;
+    if(port_powered[port_no] && port_connected[port_no] && !port_disabled[port_no] &&
+       !port_resetting[port_no] && !port_test_mode[port_no] &&
+       !port_suspended[port_no] && !port_resuming[port_no]) return 2;
+    return 3;
+  endfunction
+
   function automatic void port_class_setup(input logic [31:0] setup[$]);
     int port_no;
     bit [15:0] status_word,change_word;
     port_no=setup[4];
+    if(hub_test_port && {setup[0][7:0],setup[1][7:0]}!=16'ha300) begin
+      stalled[0]=1;
+      return;
+    end
     if(setup[1] inside {8,9,10,11}) begin tt_class_setup(setup); return; end
-    if(!valid_hub_port(port_no) || setup[3] || setup[5] || setup[7]) begin
+    if(!valid_hub_port(port_no) || setup[3] || setup[7] ||
+       (setup[5] && !(setup[2] inside {21,22}))) begin
       stalled[0]=1;
       return;
     end
     case({setup[0][7:0],setup[1][7:0]})
       16'ha300: begin
-        if(setup[2] || setup[6]!=4) begin stalled[0]=1; return; end
+        if(setup[2] || setup[5] || setup[6]!=4) begin stalled[0]=1; return; end
         status_word=0;
         status_word[3]=port_overcurrent[port_no];
         status_word[8]=port_powered[port_no];
@@ -495,7 +539,14 @@ interface usb20_responder_if  (
         status_word[2]=port_suspended[port_no];
         status_word[4]=port_resetting[port_no];
         status_word[9]=port_connected[port_no] && port_low_speed[port_no];
-        status_word[10]=status_word[1] && port_high_speed[port_no];
+        if(port_test_mode[port_no]==5) begin
+          status_word[0]=port_hs_present[port_no]===1'b1;
+          status_word[1]=1;
+          status_word[9]=0;
+        end
+        status_word[10]=status_word[1] && (port_high_speed[port_no] || port_test_mode[port_no]==5);
+        status_word[11]=port_test_mode[port_no]!=0;
+        status_word[12]=hub_has_indicators && port_indicator_selector[port_no]!=0;
         change_word=0;
         change_word[0]=port_connection_change[port_no];
         change_word[1]=port_enable_change[port_no];
@@ -512,6 +563,21 @@ interface usb20_responder_if  (
           16'h0302: pending_port_action=PORT_ACTION_SUSPEND;
           16'h0102: pending_port_action=PORT_ACTION_RESUME;
           16'h0304: pending_port_action=PORT_ACTION_RESET;
+          16'h0315: begin
+            if(!(setup[5] inside {[1:5]}) || !hub_port_test_allowed(port_no)) stalled[0]=1;
+            else begin
+              pending_port_selector=setup[5][7:0];
+              pending_port_action=PORT_ACTION_TEST;
+            end
+          end
+          16'h0316,16'h0116: begin
+            if(!configuration || !hub_has_indicators ||
+               (setup[1]==1?setup[5]!=0:setup[5]>3)) stalled[0]=1;
+            else begin
+              pending_port_selector=setup[1]==1?0:setup[5][7:0];
+              pending_port_action=PORT_ACTION_INDICATOR;
+            end
+          end
           16'h0101: pending_port_action=PORT_ACTION_DISABLE;
           16'h0110: pending_port_action=PORT_ACTION_ACK_CONNECTION;
           16'h0111: pending_port_action=PORT_ACTION_ACK_ENABLE;
@@ -629,6 +695,8 @@ interface usb20_responder_if  (
 
   function automatic void power_down_port(input int port_no);
     port_powered[port_no]=0;
+    if(hub_test_port==port_no) hub_test_port=0;
+    port_test_mode[port_no]=0;
     port_high_speed[port_no]=0;
     port_connected[port_no]=0;
     port_connection_change[port_no]=0;
@@ -716,6 +784,14 @@ interface usb20_responder_if  (
     int port_no;
     port_no=pending_port;
     case(pending_port_action)
+      PORT_ACTION_TEST: if(hub_port_test_allowed(port_no)) begin
+        hub_test_port=port_no;
+        port_disabled[port_no]=1;
+        port_suspended[port_no]=0;
+        discard_port_work(port_no);
+        port_test_mode[port_no]=pending_port_selector[2:0];
+      end
+      PORT_ACTION_INDICATOR: port_indicator_selector[port_no]=pending_port_selector[1:0];
       PORT_ACTION_SUSPEND: if(port_connected[port_no] && !port_routes_paused(port_no)) begin
         port_suspended[port_no]=1;
         discard_port_work(port_no);
@@ -731,6 +807,7 @@ interface usb20_responder_if  (
       end
       PORT_ACTION_POWER_ON: if(!hub_local_power_lost && !switch_faults[power_group[port_no]]) begin
         port_powered[port_no]=1;
+        port_indicator_selector[port_no]=0;
         update_hub_switches();
       end
       PORT_ACTION_POWER_OFF: begin
@@ -1033,6 +1110,9 @@ interface usb20_responder_if  (
     end
     tt_stopped='0; tt_wire_busy='0; tt_active.delete(); tt_held.delete();
     pending_port_action=PORT_ACTION_NONE;
+    device_test_mode=0; pending_device_test=0;
+    hub_test_port=0;
+    foreach(port_test_mode[i]) begin port_test_mode[i]=0; port_indicator_selector[i]=0; end
     hub_status_packet.delete();
     port_suspended='0; port_resuming='0; port_suspend_change='0;
     port_resetting='0; port_reset_change='0; port_enable_change='0;
@@ -1190,7 +1270,7 @@ interface usb20_responder_if  (
         class_pending=-1; control_out.delete(); pending_configuration=-1; pending_halt=-1;
         pending_remote_wakeup=-1;
         pending_interface=-1;
-        pending_port_action=PORT_ACTION_NONE;
+        pending_port_action=PORT_ACTION_NONE; pending_device_test=0;
         if(hub_class_active() && (payload[0] inside {8'h23,8'ha3}))
           port_class_setup(payload);
         else if(hub_class_active() && (payload[0] inside {8'ha0,8'h20}))
@@ -1227,7 +1307,10 @@ interface usb20_responder_if  (
           1,3: begin
             int endpoint;
             endpoint=payload[4][3:0];
-            if(payload[0]==0 && payload[2]==1 && payload[3]==0 && payload[4]==0 &&
+            if(payload[0]==0 && payload[1]==3 && payload[2]==2 && payload[3]==0 &&
+               payload[4]==0 && payload[6]==0 && payload[7]==0 && high_speed &&
+               (payload[5] inside {[1:4]})) pending_device_test=payload[5][2:0];
+            else if(payload[0]==0 && payload[2]==1 && payload[3]==0 && payload[4]==0 &&
                payload[5]==0 && payload[6]==0 && payload[7]==0 && can_remote_wake())
               pending_remote_wakeup=payload[1]==3;
             else if(payload[0]!=2 || payload[2]!=0 || payload[3]!=0 || !endpoint ||
@@ -1312,6 +1395,10 @@ interface usb20_responder_if  (
   logic [1:0] fs_last_line;
   realtime fs_line_since;
 
+  function automatic bit upstream_link_suspended();
+    return high_speed?hs_suspended:fs_suspended;
+  endfunction
+
   function automatic bit hub_global_suspended();
     return hub_global_resume_enable &&
            (high_speed?(split_hub && hs_suspended):(fs_repeater_enable && fs_suspended));
@@ -1371,7 +1458,7 @@ interface usb20_responder_if  (
   always @(posedge clk or negedge rst_n) begin
     logic [1:0] line_state;
     line_state={dp_in,dm_in};
-    if(rst_n!==1 || hs_chirp_active || !hs_suspend_enable || !high_speed) begin
+    if(rst_n!==1 || device_test_mode || hs_chirp_active || !hs_suspend_enable || !high_speed) begin
       hs_suspended=0; hs_resume_pending=0; hs_seen_j=0;
       hs_hub_k=0; hs_hub_targets='0; hs_hub_wake_origin=0;
       hs_last_line='x; hs_line_since=$realtime; hs_idle_since=$realtime;
@@ -1580,10 +1667,11 @@ interface usb20_responder_if  (
   task automatic serve_awake();
     forever begin
       wait(!fs_suspended && !hs_suspended);
+      if(device_test_mode) link.run_hs_test_mode(device_test_mode,1);
       fork begin
         fork
           begin forever respond(); end
-          wait(fs_suspended || hs_suspended);
+          wait(fs_suspended || hs_suspended || device_test_mode!=0);
         join_any
         disable fork;
       end join
@@ -1594,7 +1682,7 @@ interface usb20_responder_if  (
     end
   endtask
 
-  wire chirp_reset_se0=rst_n===1 && link.oe===0 && {dp_in,dm_in}===2'b00;
+  wire chirp_reset_se0=rst_n===1 && !device_test_mode && link.oe===0 && {dp_in,dm_in}===2'b00;
 
   task automatic detect_chirp_reset(output bit detected);
     time filter_time;
@@ -1926,6 +2014,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
 
   wire [1:0] raw_pins={dp_in,dm_in};
   wire receiver_enabled=bus.oe===1'b0 && hub.rst_n===1 && hub.port_powered[PORT_NO] &&
+                        hub.port_test_mode[PORT_NO]==0 &&
                         !hub.port_resetting[PORT_NO] && !hub.port_resuming[PORT_NO];
   wire connect_candidate=receiver_enabled &&
       (!HS_CAPABLE || hub.port_hs_present[PORT_NO]===1'b1) &&
@@ -2085,24 +2174,44 @@ module usb20_hs_hub_port #(
      output wire down_dp,down_dm,down_oe,reset_probe,
      output wire return_dp,return_dm,return_oe);
   wire port_dp,port_dm,port_oe;
+  wire [2:0] test_mode=hub.port_test_mode[PORT_NO];
+  wire test_force=hub.rst_n===1 && hub.high_speed && hub.port_powered[PORT_NO] && test_mode==5;
+  usb20_if test_bus(hub.clk,hub.rst_n);
+  assign test_bus.dp_in=device_dp;
+  assign test_bus.dm_in=device_dm;
+  initial begin
+    forever begin
+      bit [2:0] selected;
+      test_bus.idle();
+      wait(hub.rst_n===1 && test_mode inside {[1:4]});
+      selected=test_mode;
+      fork
+        test_bus.run_hs_test_mode(selected,0);
+        wait(hub.rst_n!==1 || test_mode!=selected);
+      join_any
+      disable fork;
+    end
+  end
   wire native_enabled=hub.rst_n===1 && hub.split_hub && hub.high_speed &&
       hub.port_powered[PORT_NO] && hub.port_connected[PORT_NO] &&
       hub.port_high_speed[PORT_NO] && !hub.port_disabled[PORT_NO] &&
       !hub.port_suspended[PORT_NO] && !hub.port_resuming[PORT_NO] &&
-      !hub.port_resetting[PORT_NO] && !hub.hs_suspended && device_present===1'b1;
-  wire forward_native=native_enabled && upstream_oe===1'b1 && device_oe===1'b0;
+      !hub.port_resetting[PORT_NO] && !hub.hs_suspended && test_mode==0 && device_present===1'b1;
+  wire forward_native=(native_enabled && device_oe===1'b0 || test_force) &&
+                      upstream_oe===1'b1;
 
   usb20_tt_port #(.PORT_NO(PORT_NO),.TIMEOUT_BITS(TIMEOUT_BITS),
       .STREAM_ISO(STREAM_ISO),.FORWARD_SOF(FORWARD_SOF),.AUTO_SPEED(1),.HS_CAPABLE(1))
       port_controller(hub,fs_bit_clk,device_dp,device_dm,port_dp,port_dm,port_oe);
 
   assign hub.port_hs_present[PORT_NO]=device_present;
+  assign hub.port_test_capable[PORT_NO]=1'b1;
   assign hub.port_repeater_nonidle[PORT_NO]=native_enabled && !port_oe &&
       device_oe===1'b1 && {device_dp,device_dm}!==2'b00;
   assign reset_probe=port_controller.bus.hs_reset_probe;
-  assign down_oe=port_oe || forward_native;
-  assign down_dp=port_oe?port_dp:upstream_dp;
-  assign down_dm=port_oe?port_dm:upstream_dm;
+  assign down_oe=(test_mode inside {[1:4]}) ? test_bus.oe : (port_oe || forward_native);
+  assign down_dp=test_bus.oe?test_bus.dp_out:port_oe?port_dp:upstream_dp;
+  assign down_dm=test_bus.oe?test_bus.dm_out:port_oe?port_dm:upstream_dm;
   assign hub.repeater_request[PORT_NO]=native_enabled && !port_oe && device_oe===1'b1;
   assign hub.repeater_return_driving[PORT_NO]=return_oe;
   assign return_oe=hub.repeater_owner==PORT_NO && !hub.repeater_return_cutoff &&

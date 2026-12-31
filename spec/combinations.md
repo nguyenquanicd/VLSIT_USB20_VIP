@@ -128,3 +128,7 @@ See [Relay global resume through cascaded full-speed USB hubs](hub_fs_global_wak
 ## Hub status change remote wake
 
 See [Wake suspended USB hubs on local status changes](hub_status_wake.md). Runtime qualification remains NOT_RUN.
+
+## High-speed test modes and port indicators
+
+See [Add USB high-speed test modes and hub port indicators](hs_test_modes.md). Runtime qualification remains NOT_RUN.

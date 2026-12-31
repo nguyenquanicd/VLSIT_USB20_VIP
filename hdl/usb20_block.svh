@@ -220,6 +220,45 @@ task automatic host_emit(input int unsigned pid,addr,ep,frame_no,input logic [31
   int unsigned status;
   transfer_block(pid,addr,ep,frame_no,0,data,unused,info,status);
 endtask
+task automatic run_hs_test_mode(input bit [2:0] selector,input bit upstream);
+  logic [31:0] test_data[$],words[$],info[$];
+  const byte unsigned tail[16]='{8'h7f,8'hbf,8'hdf,8'hef,8'hf7,8'hfb,8'hfd,8'hfc,
+                                  8'h7e,8'hbf,8'hdf,8'hef,8'hf7,8'hfb,8'hfd,8'h7e};
+  int unsigned status;
+  high_speed=1;
+  case(selector)
+    1,2: begin
+      {dp_out,dm_out}=selector==1?2'b10:2'b01;
+      oe=1;
+      wait(rst_n!==1);
+    end
+    3: begin
+      oe=0;
+      if(upstream) forever begin
+        capture_frame(words,info,status);
+        if(!status && info.size() && info[0]==9 && words.size()) begin
+          repeat(2) tick();
+          host_emit(10,0,0,0,{});
+        end
+      end else wait(rst_n!==1);
+    end
+    4: begin
+      repeat(9) test_data.push_back(0);
+      repeat(8) test_data.push_back(8'haa);
+      repeat(8) test_data.push_back(8'hee);
+      test_data.push_back(8'hfe);
+      repeat(11) test_data.push_back(8'hff);
+      foreach(tail[i]) test_data.push_back(32'(tail[i]));
+      forever begin
+        host_emit(3,0,0,0,test_data);
+        repeat(16) tick();
+      end
+    end
+    default: ;
+  endcase
+  idle();
+endtask
+
 task automatic host_packet(input int unsigned pid,addr,ep,frame_no,input logic [31:0] data[$]);
   host_emit(pid,addr,ep,frame_no,data);
   repeat(2) tick();

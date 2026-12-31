@@ -99,3 +99,7 @@ See [Support device initiated remote wakeup on direct USB High-speed links](hs_r
 ## High-speed reset and chirp negotiation
 
 See [Negotiate USB high speed during direct port reset](hs_reset_negotiation.md). Runtime qualification remains NOT_RUN.
+
+## High-speed test modes and port indicators
+
+See [Add USB high-speed test modes and hub port indicators](hs_test_modes.md). Runtime qualification remains NOT_RUN.
