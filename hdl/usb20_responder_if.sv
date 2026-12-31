@@ -259,16 +259,19 @@ interface usb20_responder_if  (
   bit translating[int],stream_iso[int],forward_sof[int];
   packet translated[int][$];
   packet partial_iso[int];
-  typedef enum {PORT_ACTION_NONE, PORT_ACTION_SUSPEND,
-                PORT_ACTION_RESUME, PORT_ACTION_ACK_CHANGE} port_action_t;
+  typedef enum {PORT_ACTION_NONE, PORT_ACTION_SUSPEND, PORT_ACTION_RESUME,
+                PORT_ACTION_RESET, PORT_ACTION_DISABLE, PORT_ACTION_ACK_SUSPEND,
+                PORT_ACTION_ACK_RESET, PORT_ACTION_ACK_ENABLE} port_action_t;
   localparam int PORT_RESUME_JOB=0;
   port_action_t pending_port_action=PORT_ACTION_NONE;
   int pending_port;
   bit [127:1] port_low_speed, port_suspended, port_resuming, port_suspend_change;
+  bit [127:1] port_resetting,port_disabled,port_reset_change,port_enable_change;
   time recovery_until[128];
 
   function automatic bit port_routes_paused(input int port_no);
-    return port_suspended[port_no] || $time<recovery_until[port_no];
+    return port_suspended[port_no] || port_resetting[port_no] ||
+           port_disabled[port_no] || $time<recovery_until[port_no];
   endfunction
 
   function automatic bit configure_hub_status(input int unsigned ep,
@@ -321,7 +324,8 @@ interface usb20_responder_if  (
     if(!hub_status_packet.size()) begin
       bitmap=0;
       for(int port_no=1;port_no<=hub_port_count;port_no++)
-        bitmap[port_no]=port_suspend_change[port_no];
+        bitmap[port_no]=port_suspend_change[port_no] ||
+                        port_reset_change[port_no] || port_enable_change[port_no];
       if(bitmap==0) begin send_packet(10,{}); return; end
       for(int i=0;i<=hub_port_count/8;i++)
         hub_status_packet.push_back(32'(bitmap[8*i+:8]));
@@ -345,12 +349,16 @@ interface usb20_responder_if  (
     case({setup[0][7:0],setup[1][7:0]})
       16'ha300: begin
         if(setup[2] || setup[6]!=4) begin stalled[0]=1; return; end
-        // The digital fixture supplies attached, enabled, powered ports.
-        status_word=16'h0103;
+        // The fixture supplies attached, powered ports.
+        status_word=16'h0101;
+        status_word[1]=!port_disabled[port_no] && !port_resetting[port_no];
         status_word[2]=port_suspended[port_no];
+        status_word[4]=port_resetting[port_no];
         status_word[9]=port_low_speed[port_no];
         change_word=0;
+        change_word[1]=port_enable_change[port_no];
         change_word[2]=port_suspend_change[port_no];
+        change_word[4]=port_reset_change[port_no];
         control='{32'(status_word[7:0]),32'(status_word[15:8]),
                   32'(change_word[7:0]),32'(change_word[15:8])};
       end
@@ -360,7 +368,11 @@ interface usb20_responder_if  (
         case({setup[1][7:0],setup[2][7:0]})
           16'h0302: pending_port_action=PORT_ACTION_SUSPEND;
           16'h0102: pending_port_action=PORT_ACTION_RESUME;
-          16'h0112: pending_port_action=PORT_ACTION_ACK_CHANGE;
+          16'h0304: pending_port_action=PORT_ACTION_RESET;
+          16'h0101: pending_port_action=PORT_ACTION_DISABLE;
+          16'h0111: pending_port_action=PORT_ACTION_ACK_ENABLE;
+          16'h0112: pending_port_action=PORT_ACTION_ACK_SUSPEND;
+          16'h0114: pending_port_action=PORT_ACTION_ACK_RESET;
           default: stalled[0]=1;
         endcase
       end
@@ -368,23 +380,37 @@ interface usb20_responder_if  (
     endcase
   endfunction
 
-  function automatic void commit_port_action();
+  function automatic void discard_port_work(input int port_no);
     packet item;
+    while(port_work[port_no].try_get(item)) begin end
+    foreach(partial_iso[key]) if((key>>12)==port_no) begin
+      if(partial_iso[key].stream!=null) partial_iso[key].stream.failed=1;
+      partial_iso.delete(key);
+    end
+    foreach(translated[key]) if((key>>12)==port_no) translated.delete(key);
+    foreach(translating[key]) if((key>>12)==port_no) translating.delete(key);
+  endfunction
+
+  function automatic void commit_port_action();
     int port_no;
     port_no=pending_port;
     case(pending_port_action)
       PORT_ACTION_SUSPEND: if(!port_routes_paused(port_no)) begin
         port_suspended[port_no]=1;
-        while(port_work[port_no].try_get(item)) begin end
-        foreach(partial_iso[key]) if((key>>12)==port_no) begin
-          if(partial_iso[key].stream!=null) partial_iso[key].stream.failed=1;
-          partial_iso.delete(key);
-        end
-        foreach(translated[key]) if((key>>12)==port_no) translated.delete(key);
-        foreach(translating[key]) if((key>>12)==port_no) translating.delete(key);
+        discard_port_work(port_no);
       end
       PORT_ACTION_RESUME: queue_port_resume(port_no);
-      PORT_ACTION_ACK_CHANGE: port_suspend_change[port_no]=0;
+      PORT_ACTION_RESET,PORT_ACTION_DISABLE: begin
+        port_resetting[port_no]=pending_port_action==PORT_ACTION_RESET;
+        port_disabled[port_no]=1;
+        port_suspended[port_no]=0;
+        port_resuming[port_no]=0;
+        recovery_until[port_no]=0;
+        discard_port_work(port_no);
+      end
+      PORT_ACTION_ACK_ENABLE: port_enable_change[port_no]=0;
+      PORT_ACTION_ACK_SUSPEND: port_suspend_change[port_no]=0;
+      PORT_ACTION_ACK_RESET: port_reset_change[port_no]=0;
       default: ;
     endcase
     pending_port_action=PORT_ACTION_NONE;
@@ -398,7 +424,8 @@ interface usb20_responder_if  (
     frame_seen=1; frame_number=frame; sof_generation++;
     foreach(port_work[port_no]) begin
       if(!forward_sof.exists(port_no) || !forward_sof[port_no] ||
-         port_suspended[port_no]) continue;
+         port_suspended[port_no] || port_resetting[port_no] ||
+         port_disabled[port_no]) continue;
       marker=new(); marker.side.push_back(5); marker.address=frame;
       marker.epoch=reset_epoch; marker.ticket=sof_generation;
       port_work[port_no].put(marker);
@@ -644,6 +671,7 @@ interface usb20_responder_if  (
     pending_port_action=PORT_ACTION_NONE;
     hub_status_packet.delete();
     port_suspended='0; port_resuming='0; port_suspend_change='0;
+    port_resetting='0; port_disabled='0; port_reset_change='0; port_enable_change='0;
     foreach(recovery_until[i]) recovery_until[i]=0;
     foreach(port_work[i]) while(port_work[i].try_get(stale)) begin end
     control_out.delete(); class_pending=-1; translated.delete(); partial_iso.delete();
@@ -851,6 +879,21 @@ interface usb20_responder_if  (
   endtask
 
   // Sample the resolved lines independently of packet decoding.
+  bit fs_bus_reset_enable,fs_bus_reset_active;
+  realtime fs_se0_since;
+  bit fs_se0_tracking;
+
+  always @(posedge clk or negedge rst_n) begin
+    if(rst_n!==1 || high_speed || !fs_bus_reset_enable ||
+       {dp_in,dm_in}!==2'b00 || link.oe!==0) begin
+      fs_se0_tracking=0;
+      fs_bus_reset_active=0;
+    end else if(!fs_se0_tracking) begin
+      fs_se0_tracking=1;
+      fs_se0_since=$realtime;
+    end else if($realtime-fs_se0_since>=2500ns) fs_bus_reset_active=1;
+  end
+
   bit fs_suspend_enable,fs_suspended;
   longint unsigned fs_suspends=0,fs_resumes=0;
   logic [1:0] fs_last_line;
@@ -860,7 +903,7 @@ interface usb20_responder_if  (
   always @(posedge clk or negedge rst_n) begin
     logic [1:0] line_state;
     line_state={dp_in,dm_in};
-    if(rst_n!==1 || !fs_suspend_enable || high_speed) begin
+    if(rst_n!==1 || fs_bus_reset_active || !fs_suspend_enable || high_speed) begin
       fs_suspended=0; fs_qualified_k=0; fs_line_since=$realtime;
       fs_last_line='x;
       if(rst_n!==1) begin fs_suspends=0; fs_resumes=0; fs_wakeup_signals=0; end
@@ -984,12 +1027,13 @@ interface usb20_responder_if  (
       wait(rst_n===1);
       fork
         serve_awake();
-        wait(rst_n!==1);
+        wait(rst_n!==1 || fs_bus_reset_active);
       join_any
       disable fork;
       idle();
       reset_epoch++;
-      if(flush_on_reset) discard_queued();
+      if(flush_on_reset || fs_bus_reset_active) discard_queued();
+      wait(!fs_bus_reset_active || rst_n!==1);
     end
   endtask
 
@@ -1134,7 +1178,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
     end
   endtask
 
-  task automatic run_port();
+  task automatic forward_port();
     packet q,r;
     forever begin
       hub.port_work[PORT_NO].get(q);
@@ -1149,6 +1193,42 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
         if(r.stream==null) hub.translated[q.id].push_back(r);
         hub.translating.delete(q.id);
       end
+    end
+  endtask
+
+  task automatic drive_port_reset();
+    bus.tick();
+    bus.dp_out=0; bus.dm_out=0; bus.oe=1;
+    #10ms;
+    bus.tick();
+    bus.oe=0;
+    bus.tick();
+    if({bus.dp_in,bus.dm_in}===2'b10) begin
+      hub.recovery_until[PORT_NO]=$time+10ms;
+      hub.port_disabled[PORT_NO]=0;
+      hub.port_reset_change[PORT_NO]=1;
+    end else hub.port_enable_change[PORT_NO]=1;
+    hub.port_resetting[PORT_NO]=0;
+  endtask
+
+  task automatic run_port();
+    forever begin
+      wait(hub.port_resetting[PORT_NO] || !hub.port_disabled[PORT_NO]);
+      if(hub.port_resetting[PORT_NO]) begin
+        fork
+          drive_port_reset();
+          wait(!hub.port_resetting[PORT_NO]);
+        join_any
+        disable fork;
+      end else begin
+        fork
+          forward_port();
+          wait(hub.port_disabled[PORT_NO]);
+        join_any
+        disable fork;
+      end
+      bus.iso_rx=null;
+      bus.idle();
     end
   endtask
 

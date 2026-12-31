@@ -57,3 +57,7 @@ See [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specific
 ## Downstream selective suspend and host resume
 
 See [Implement USB hub selective suspend and host resume](hub_port_suspend.md). Runtime qualification remains NOT_RUN.
+
+## Downstream reset and port disable
+
+See [Implement USB hub downstream reset and port disable](hub_port_reset.md). Runtime qualification remains NOT_RUN.

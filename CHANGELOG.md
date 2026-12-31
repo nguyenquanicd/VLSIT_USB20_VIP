@@ -139,3 +139,7 @@ See [Implement USB hub selective suspend and host resume](spec/hub_port_suspend.
 ## Hub port wake and status interrupt
 
 See [Report USB hub port wake on the status interrupt endpoint](spec/hub_status_interrupt.md). Runtime qualification remains NOT_RUN.
+
+## Downstream reset and port disable
+
+See [Implement USB hub downstream reset and port disable](spec/hub_port_reset.md). Runtime qualification remains NOT_RUN.
