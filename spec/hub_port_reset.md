@@ -14,7 +14,7 @@ A successful reset re-enables that port and allows SOF or low-speed keep-alive f
 
 If the downstream peer is another `usb20_responder_if`, enable its `fs_bus_reset_enable` before serving on the normalized full-speed pins. Continuous SE0 of at least 2.5 µs is recognized as a bus reset and clears the USB address, configuration, endpoint toggles, halts and queued traffic. Descriptor configuration is retained. For a low-speed digital peer, connect normalized J to the interface's DP and K to DM by swapping the physical lines. The host remains responsible for the recovery interval.
 
-This mode uses the declared downstream speed. High-speed chirp negotiation, dynamic connect/disconnect detection and power switching remain open. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.5, 11.5.1, 11.8.2 and 11.24.2.
+This mode uses the declared downstream speed. Optional attach and detach detection can supply the port connection state. High-speed chirp negotiation and power switching remain open. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.5, 11.5.1, 11.8.2 and 11.24.2.
 
 ~~~systemverilog
 
@@ -69,3 +69,7 @@ This mode uses the declared downstream speed. High-speed chirp negotiation, dyna
 
 
 Runtime qualification remains NOT_RUN.
+
+## Downstream hot plug and speed detection
+
+See [Detect USB hub port attachment and speed](hub_hot_plug.md). Runtime qualification remains NOT_RUN.

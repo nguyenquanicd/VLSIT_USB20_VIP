@@ -155,3 +155,7 @@ See [Report USB hub port wake on the status interrupt endpoint](spec/hub_status_
 ## Downstream reset and port disable
 
 See [Implement USB hub downstream reset and port disable](spec/hub_port_reset.md). Runtime qualification remains NOT_RUN.
+
+## Downstream hot plug and speed detection
+
+See [Detect USB hub port attachment and speed](spec/hub_hot_plug.md). Runtime qualification remains NOT_RUN.

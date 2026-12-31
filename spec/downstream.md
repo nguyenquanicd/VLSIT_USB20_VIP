@@ -61,3 +61,7 @@ See [Implement USB hub selective suspend and host resume](hub_port_suspend.md). 
 ## Downstream reset and port disable
 
 See [Implement USB hub downstream reset and port disable](hub_port_reset.md). Runtime qualification remains NOT_RUN.
+
+## Downstream hot plug and speed detection
+
+See [Detect USB hub port attachment and speed](hub_hot_plug.md). Runtime qualification remains NOT_RUN.
