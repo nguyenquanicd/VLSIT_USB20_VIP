@@ -39,3 +39,7 @@ See [enumeration](enumeration.md) for descriptor inventory, deferred selection, 
 ## Bulk scheduling
 
 See [Schedule direct USB bulk pipes round robin with independent retries](bulk_round_robin.md). Runtime qualification remains NOT_RUN.
+
+## High-speed suspend and resume
+
+See [Suspend and resume direct USB High-speed links without retraining](hs_suspend_resume.md). Runtime qualification remains NOT_RUN.

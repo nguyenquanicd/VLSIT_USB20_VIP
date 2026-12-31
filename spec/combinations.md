@@ -64,3 +64,7 @@ See [Support host initiated full speed USB suspend and resume](fs_suspend_resume
 ## Full-speed remote wakeup
 
 See [Support device initiated USB remote wakeup on direct full speed links](fs_remote_wakeup.md). Runtime qualification remains NOT_RUN.
+
+## High-speed suspend and resume
+
+See [Suspend and resume direct USB High-speed links without retraining](hs_suspend_resume.md). Runtime qualification remains NOT_RUN.

@@ -1316,6 +1316,63 @@ task automatic fs_suspend_resume(input time quiet_time,resume_time,
 endtask
 
 
+// Direct high-speed host resume. The selected packet speed stays high.
+task automatic hs_suspend_resume(input time quiet_time,resume_time,
+    input int unsigned first_frame,output int unsigned status);
+  bit seen_j,quiet,done;
+  status=1;
+  if(!high_speed || oe!==0 || hs_full_speed_term ||
+     $isunknown({quiet_time,resume_time,first_frame}) ||
+     quiet_time<3125us || resume_time<20ms || first_frame>2047) return;
+  if(rst_n!==1) begin status=4; return; end
+  if({dp_in,dm_in}!==2'b00) begin status=2; return; end
+  fork begin
+    fork
+      begin
+        fork begin
+          fork
+            begin
+              #3ms; hs_full_speed_term=1;
+              #(quiet_time-3ms);
+              tick();
+              quiet=seen_j && {dp_in,dm_in}===2'b10;
+            end
+            begin
+              forever begin
+                @(dp_in or dm_in);
+                if(!seen_j && {dp_in,dm_in}===2'b10) seen_j=1;
+                else if({dp_in,dm_in}!==(seen_j?2'b10:2'b00)) break;
+              end
+            end
+          join_any
+          disable fork;
+        end join
+        if(quiet) begin
+          {dp_out,dm_out}=2'b01; oe=1;
+          #(resume_time); repeat(2) tick();
+          {dp_out,dm_out}=2'b00; hs_full_speed_term=0;
+          // No full-speed J tail. Leave two low-speed bit times for recovery.
+          #1334ns; repeat(2) tick(); oe=0;
+          for(int m=0;m<80;m++) begin
+            realtime started,remaining;
+            started=$realtime;
+            host_packet(5,0,0,(first_frame+m/8)%2048,{});
+            remaining=125us-($realtime-started);
+            if(remaining>0.0) #(remaining);
+          end
+          status=0;
+        end else status=2;
+        hs_full_speed_term=0;
+        done=1;
+      end
+      wait(rst_n!==1);
+    join_any
+    disable fork;
+  end join
+  if(!done || rst_n!==1) begin idle(); status=4; end
+endtask
+
+
 // Arm before the device starts to drive K on a suspended direct link.
 task automatic fs_wait_remote_wakeup(input time wait_time,resume_time,
     input int unsigned first_frame,output int unsigned status);

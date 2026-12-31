@@ -87,3 +87,7 @@ See [enumeration](enumeration.md) for descriptor inventory, deferred selection, 
 ## Endpoint queue limits and retries
 
 See [token recovery and bounded IN admission](token_recovery.md) for missing handshakes, duplicate data and endpoint counters.
+
+## High-speed suspend and resume
+
+See [Suspend and resume direct USB High-speed links without retraining](hs_suspend_resume.md). Runtime qualification remains NOT_RUN.
