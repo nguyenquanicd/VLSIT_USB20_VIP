@@ -72,3 +72,7 @@ See [Schedule direct USB bulk pipes round robin with independent retries](bulk_r
 ## Mixed periodic and bulk traffic
 
 See [Schedule direct periodic and bulk USB traffic in one host calendar](mixed_calendar.md). Runtime qualification remains NOT_RUN.
+
+## Full-speed suspend and resume
+
+See [Support host initiated full speed USB suspend and resume](fs_suspend_resume.md). Runtime qualification remains NOT_RUN.

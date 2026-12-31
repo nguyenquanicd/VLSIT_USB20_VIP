@@ -127,3 +127,7 @@ See [Handle high bandwidth isochronous microframes on USB host and responder](sp
 ## High bandwidth interrupt
 
 See [Schedule high bandwidth USB interrupt traffic with persistent data toggles](spec/interrupt_slots.md). Runtime qualification remains NOT_RUN.
+
+## Full-speed suspend and resume
+
+See [Support host initiated full speed USB suspend and resume](spec/fs_suspend_resume.md). Runtime qualification remains NOT_RUN.

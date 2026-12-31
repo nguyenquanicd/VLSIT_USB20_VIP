@@ -656,6 +656,50 @@ interface usb20_responder_if  (
     end
   endtask
 
+  // Sample the resolved lines independently of packet decoding.
+  bit fs_suspend_enable,fs_suspended;
+  longint unsigned fs_suspends=0,fs_resumes=0;
+  logic [1:0] fs_last_line;
+  realtime fs_line_since;
+  bit fs_qualified_k;
+
+  always @(posedge clk or negedge rst_n) begin
+    logic [1:0] line_state;
+    line_state={dp_in,dm_in};
+    if(rst_n!==1 || !fs_suspend_enable || high_speed) begin
+      fs_suspended=0; fs_qualified_k=0; fs_line_since=$realtime;
+      fs_last_line='x;
+      if(rst_n!==1) begin fs_suspends=0; fs_resumes=0; end
+    end else if(line_state!==fs_last_line) begin
+      if(fs_suspended) begin
+        if(fs_last_line===2'b01 && line_state===2'b00)
+          fs_qualified_k=$realtime-fs_line_since>=20ms;
+        else if(fs_last_line===2'b00 && line_state===2'b10 && fs_qualified_k &&
+                $realtime-fs_line_since>=1250ns && $realtime-fs_line_since<=1500ns) begin
+          fs_suspended=0; fs_resumes++; fs_qualified_k=0;
+        end else fs_qualified_k=0;
+      end
+      fs_last_line=line_state; fs_line_since=$realtime;
+    end else if(!fs_suspended && line_state===2'b10 && $realtime-fs_line_since>=3ms) begin
+      fs_suspended=1; fs_suspends++; fs_qualified_k=0;
+    end
+  end
+
+  task automatic serve_awake();
+    forever begin
+      wait(!fs_suspended);
+      fork begin
+        fork
+          begin forever respond(); end
+          wait(fs_suspended);
+        join_any
+        disable fork;
+      end join
+      // Release any partial packet without resetting USB address or toggles.
+      link.idle();
+    end
+  endtask
+
   task automatic serve();
     if(running) $fatal(1,"Responder already active");
     running=1;
@@ -663,7 +707,7 @@ interface usb20_responder_if  (
     forever begin
       wait(rst_n===1);
       fork
-        begin forever respond(); end
+        serve_awake();
         wait(rst_n!==1);
       join_any
       disable fork;

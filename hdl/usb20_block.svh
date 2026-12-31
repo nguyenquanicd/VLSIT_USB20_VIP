@@ -1263,3 +1263,48 @@ task automatic hub_calendar(inout reservation_t entries[$],input bit share_slots
       addresses,endpoints,reads,sizes,lengths,zlps,retries,0,bytes,
       completed,packets,codes,toggles,owners,history,status);
 endtask
+
+
+// Direct full-speed, host-initiated suspend and resume.
+task automatic fs_suspend_resume(input time quiet_time,resume_time,
+    input int unsigned first_frame,output int unsigned status);
+  bit quiet,done;
+  status=1;
+  if(high_speed || oe!==0 || $isunknown({quiet_time,resume_time,first_frame}) ||
+     quiet_time<3ms || resume_time<20ms || first_frame>2047) return;
+  if(rst_n!==1) begin status=4; return; end
+  if({dp_in,dm_in}!==2'b10) begin status=2; return; end
+  fork begin
+    fork
+      begin
+        fork begin
+          fork
+            begin #(quiet_time); repeat(2) tick(); quiet=1; end
+            wait({dp_in,dm_in}!==2'b10);
+          join_any
+          disable fork;
+        end join
+        if(quiet && {dp_in,dm_in}===2'b10) begin
+          oe=1; dp_out=0; dm_out=1;
+          #(resume_time); tick();
+          // Low-speed EOP uses 16 full-speed bit ticks of SE0, then 8 of J.
+          dp_out=0; dm_out=0; repeat(16) tick();
+          dp_out=1; dm_out=0; repeat(8) tick();
+          oe=0;
+          for(int f=0;f<10;f++) begin
+            realtime started,remaining;
+            started=$realtime;
+            host_packet(5,0,0,(first_frame+f)%2048,{});
+            remaining=1ms-($realtime-started);
+            if(remaining>0.0) #(remaining);
+          end
+          status=0;
+        end else status=2;
+        done=1;
+      end
+      wait(rst_n!==1);
+    join_any
+    disable fork;
+  end join
+  if(!done) begin idle(); status=4; end
+endtask
