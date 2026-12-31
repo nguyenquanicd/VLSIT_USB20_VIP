@@ -12,7 +12,7 @@ Enable `high_speed` and `split_hub` on the responder and set `hub_address` to th
 
 Attach and clock the downstream ports as in [Selective suspend and host resume](hub_port_suspend.md). Match the descriptor's port count to the fixture. In the example, a nine-port descriptor gives a two-byte interrupt payload. Keep the host's SOFs running through resume and the subsequent recovery interval. Schedule the direct hub interrupt pipe alongside downstream traffic with [Hub calendar](hub_calendar.md). Respect the active pipe's poll interval and size and allocate enough sequencer cycles for the calendar length.
 
-Local port wake assumes the upstream hub receiver is awake. Global suspend propagation and waking an already suspended hub still require a separate path. The status interrupt reports connection changes, resume, reset completion and reset enable errors. Over-current changes need the associated port and hub power state machines. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 11.5.1, 11.12.3, 11.12.4 and 11.24.
+Local port wake assumes the upstream hub receiver is awake. Global suspend propagation and waking an already suspended hub still require a separate path. The status interrupt reports connection changes, resume, reset completion and reset enable errors, and also reports hub and port power changes when the optional power model is enabled. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 11.5.1, 11.12.3, 11.12.4 and 11.24.
 
 ~~~systemverilog
 
@@ -74,3 +74,7 @@ See [Implement USB hub downstream reset and port disable](hub_port_reset.md). Ru
 ## Downstream hot plug and speed detection
 
 See [Detect USB hub port attachment and speed](hub_hot_plug.md). Runtime qualification remains NOT_RUN.
+
+## Hub port power and over-current
+
+See [Model USB hub port power groups and overcurrent status](hub_port_power.md). Runtime qualification remains NOT_RUN.

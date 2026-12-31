@@ -147,3 +147,7 @@ See [Implement USB hub downstream reset and port disable](spec/hub_port_reset.md
 ## Downstream hot plug and speed detection
 
 See [Detect USB hub port attachment and speed](spec/hub_hot_plug.md). Runtime qualification remains NOT_RUN.
+
+## Hub port power and over-current
+
+See [Model USB hub port power groups and overcurrent status](spec/hub_port_power.md). Runtime qualification remains NOT_RUN.

@@ -160,6 +160,7 @@ interface usb20_responder_if  (
       update_types();
       halt_in=0; halt_out=0; in_toggle[15:1]=0; out_toggle[15:1]=0;
       hub_status_packet.delete();
+      reset_hub_power();
     end
     if(pending_interface>=0) begin
       bit [31:0] changed;
@@ -262,7 +263,9 @@ interface usb20_responder_if  (
   typedef enum {PORT_ACTION_NONE, PORT_ACTION_SUSPEND, PORT_ACTION_RESUME,
                 PORT_ACTION_RESET, PORT_ACTION_DISABLE, PORT_ACTION_ACK_SUSPEND,
                 PORT_ACTION_ACK_RESET, PORT_ACTION_ACK_ENABLE,
-                PORT_ACTION_ACK_CONNECTION} port_action_t;
+                PORT_ACTION_ACK_CONNECTION, PORT_ACTION_POWER_ON, PORT_ACTION_POWER_OFF,
+                PORT_ACTION_ACK_OVERCURRENT, HUB_ACTION_ACK_OVERCURRENT,
+                HUB_ACTION_ACK_LOCAL_POWER} port_action_t;
   localparam int PORT_RESUME_JOB=0;
   port_action_t pending_port_action=PORT_ACTION_NONE;
   int pending_port;
@@ -270,14 +273,30 @@ interface usb20_responder_if  (
   bit [127:1] port_resetting,port_disabled,port_reset_change,port_enable_change;
   bit [127:1] port_detect_connection,port_connected,port_connection_change;
   time recovery_until[128];
+  bit hub_power_model,hub_local_power_lost,hub_local_power_change;
+  bit hub_overcurrent,hub_overcurrent_change;
+  bit [1:0] hub_power_mode,hub_overcurrent_mode;
+  time switch_rise_time,switch_ready_at[128];
+  int unsigned power_group[128],overcurrent_group[128];
+  bit [127:1] port_powered='1,port_vbus='1,port_overcurrent,port_overcurrent_change;
+  bit [127:1] active_switches,overcurrent_inputs,switch_faults;
+
+  function automatic bit valid_hub_port(input int port_no);
+    return port_work.exists(port_no) || (port_no>=1 && port_no<=hub_port_count);
+  endfunction
+
+  function automatic bit hub_port_power_ready(input int port_no);
+    return port_powered[port_no] && (!hub_power_model ||
+           $time>=switch_ready_at[power_group[port_no]]);
+  endfunction
 
   function automatic bit port_routes_paused(input int port_no);
-    return port_suspended[port_no] || port_resetting[port_no] ||
+    return !port_powered[port_no] || port_suspended[port_no] || port_resetting[port_no] ||
            port_disabled[port_no] || $time<recovery_until[port_no];
   endfunction
 
   function automatic bit configure_hub_status(input int unsigned ep,
-                                               input logic [31:0] bytes[$]);
+                                               input logic [31:0] bytes[$],input bit model_power=0);
     packet descriptor;
     int unsigned count,bitmap_bytes;
     if(running || configuration || ep<1 || ep>15 || bytes.size()<9) return 0;
@@ -286,33 +305,68 @@ interface usb20_responder_if  (
     bitmap_bytes=count/8+1;
     if(count<1 || count>127 || bytes[1]!=8'h29 ||
        bytes[0]!=bytes.size() || bytes.size()!=7+2*bitmap_bytes) return 0;
-    foreach(port_work[i]) if(i>count) return 0;
+    if(model_power && bytes[3][1]) return 0;
+    foreach(port_work[i])
+      if(i>count || (model_power && !port_detect_connection[i])) return 0;
     descriptor=new();
     descriptor.data=bytes;
     descriptor.count=bytes.size();
     descriptors[HUB_DESCRIPTOR_KEY]=descriptor;
     hub_status_ep=ep;
     hub_port_count=count;
+    hub_power_model=model_power;
+    hub_power_mode=bytes[3][1:0];
+    hub_overcurrent_mode=bytes[3][4:3];
+    switch_rise_time=2ms*bytes[5];
+    for(int i=1;i<=count;i++) begin
+      power_group[i]=hub_power_mode==0?1:i;
+      overcurrent_group[i]=hub_overcurrent_mode==0?1:i;
+    end
     hub_status_packet.delete();
+    return 1;
+  endfunction
+
+  function automatic bit set_hub_port_groups(input int unsigned port_no,supply,fault);
+    if(running || !hub_power_model || !valid_hub_port(port_no) ||
+       !valid_hub_port(supply) || !valid_hub_port(fault) ||
+       (hub_power_mode==0 && supply!=1) ||
+       (hub_overcurrent_mode==0 && fault!=1)) return 0;
+    power_group[port_no]=supply;
+    overcurrent_group[port_no]=fault;
     return 1;
   endfunction
 
   function automatic void hub_class_setup(input logic [31:0] setup[$]);
     int unsigned length;
     length={setup[7][7:0],setup[6][7:0]};
-    if(setup[1]==6 && setup[2]==0 && setup[3]==8'h29 &&
-       setup[4]==0 && setup[5]==0 && descriptors.exists(HUB_DESCRIPTOR_KEY)) begin
-      foreach(descriptors[HUB_DESCRIPTOR_KEY].data[i])
-        if(i<length) control.push_back(descriptors[HUB_DESCRIPTOR_KEY].data[i]);
-    end else if(setup[1]==0 && setup[2]==0 && setup[3]==0 &&
-                setup[4]==0 && setup[5]==0 && length==4) begin
-      control='{0,0,0,0};
-    end else stalled[0]=1;
+    if(setup[4] || setup[5]) begin stalled[0]=1; return; end
+    case({setup[0][7:0],setup[1][7:0]})
+      16'ha006: begin
+        if(setup[2] || setup[3]!=8'h29 || !descriptors.exists(HUB_DESCRIPTOR_KEY))
+          stalled[0]=1;
+        else foreach(descriptors[HUB_DESCRIPTOR_KEY].data[i])
+          if(i<length) control.push_back(descriptors[HUB_DESCRIPTOR_KEY].data[i]);
+      end
+      16'ha000: begin
+        if(setup[2] || setup[3] || length!=4) stalled[0]=1;
+        else control='{32'({hub_overcurrent,hub_local_power_lost}),0,
+                       32'({hub_overcurrent_change,hub_local_power_change}),0};
+      end
+      16'h2001: begin
+        if(!hub_power_model || setup[3] || length) stalled[0]=1;
+        else case(setup[2])
+          0: pending_port_action=HUB_ACTION_ACK_LOCAL_POWER;
+          1: pending_port_action=HUB_ACTION_ACK_OVERCURRENT;
+          default: stalled[0]=1;
+        endcase
+      end
+      default: stalled[0]=1;
+    endcase
   endfunction
 
   function automatic void queue_port_resume(input int port_no);
     packet item;
-    if(!port_suspended[port_no] || port_resuming[port_no]) return;
+    if(!port_powered[port_no] || !port_suspended[port_no] || port_resuming[port_no]) return;
     port_resuming[port_no]=1;
     item=new();
     item.epoch=reset_epoch;
@@ -325,9 +379,11 @@ interface usb20_responder_if  (
     bit accepted;
     if(!hub_status_packet.size()) begin
       bitmap=0;
+      bitmap[0]=hub_local_power_change || hub_overcurrent_change;
       for(int port_no=1;port_no<=hub_port_count;port_no++)
         bitmap[port_no]=port_connection_change[port_no] || port_suspend_change[port_no] ||
-                        port_reset_change[port_no] || port_enable_change[port_no];
+                        port_reset_change[port_no] || port_enable_change[port_no] ||
+                        port_overcurrent_change[port_no];
       if(bitmap==0) begin send_packet(10,{}); return; end
       for(int i=0;i<=hub_port_count/8;i++)
         hub_status_packet.push_back(32'(bitmap[8*i+:8]));
@@ -344,14 +400,16 @@ interface usb20_responder_if  (
     int port_no;
     bit [15:0] status_word,change_word;
     port_no=setup[4];
-    if(!port_work.exists(port_no) || setup[3] || setup[5] || setup[7]) begin
+    if(!valid_hub_port(port_no) || setup[3] || setup[5] || setup[7]) begin
       stalled[0]=1;
       return;
     end
     case({setup[0][7:0],setup[1][7:0]})
       16'ha300: begin
         if(setup[2] || setup[6]!=4) begin stalled[0]=1; return; end
-        status_word=16'h0100;
+        status_word=0;
+        status_word[3]=port_overcurrent[port_no];
+        status_word[8]=port_powered[port_no];
         status_word[0]=port_connected[port_no];
         status_word[1]=port_connected[port_no] && !port_disabled[port_no] &&
                        !port_resetting[port_no];
@@ -362,6 +420,7 @@ interface usb20_responder_if  (
         change_word[0]=port_connection_change[port_no];
         change_word[1]=port_enable_change[port_no];
         change_word[2]=port_suspend_change[port_no];
+        change_word[3]=port_overcurrent_change[port_no];
         change_word[4]=port_reset_change[port_no];
         control='{32'(status_word[7:0]),32'(status_word[15:8]),
                   32'(change_word[7:0]),32'(change_word[15:8])};
@@ -378,6 +437,13 @@ interface usb20_responder_if  (
           16'h0111: pending_port_action=PORT_ACTION_ACK_ENABLE;
           16'h0112: pending_port_action=PORT_ACTION_ACK_SUSPEND;
           16'h0114: pending_port_action=PORT_ACTION_ACK_RESET;
+          16'h0308,16'h0108,16'h0113: begin
+            if(!hub_power_model || !configuration) stalled[0]=1;
+            else case(setup[2])
+              8'd19: pending_port_action=PORT_ACTION_ACK_OVERCURRENT;
+              default: pending_port_action=setup[1]==3?PORT_ACTION_POWER_ON:PORT_ACTION_POWER_OFF;
+            endcase
+          end
           default: stalled[0]=1;
         endcase
       end
@@ -387,6 +453,7 @@ interface usb20_responder_if  (
 
   function automatic void discard_port_work(input int port_no);
     packet item;
+    if(!port_work.exists(port_no)) return;
     while(port_work[port_no].try_get(item)) begin end
     foreach(partial_iso[key]) if((key>>12)==port_no) begin
       if(partial_iso[key].stream!=null) partial_iso[key].stream.failed=1;
@@ -398,7 +465,7 @@ interface usb20_responder_if  (
 
   function automatic void update_port_connection(input int port_no,
                                                   input bit connected,slow);
-    if(port_connected[port_no]==connected) return;
+    if(!port_powered[port_no] || port_connected[port_no]==connected) return;
     port_connected[port_no]=connected;
     port_connection_change[port_no]=1;
     port_disabled[port_no]=1;
@@ -410,11 +477,88 @@ interface usb20_responder_if  (
     discard_port_work(port_no);
   endfunction
 
+  function automatic void power_down_port(input int port_no);
+    port_powered[port_no]=0;
+    port_connected[port_no]=0;
+    port_connection_change[port_no]=0;
+    port_disabled[port_no]=1;
+    port_enable_change[port_no]=0;
+    port_resetting[port_no]=0;
+    port_reset_change[port_no]=0;
+    port_resuming[port_no]=0;
+    port_suspended[port_no]=0;
+    port_suspend_change[port_no]=0;
+    recovery_until[port_no]=0;
+    discard_port_work(port_no);
+  endfunction
+
+  function automatic void update_hub_switches();
+    bit [127:1] requested;
+    requested=0;
+    for(int i=1;i<=hub_port_count;i++)
+      if(port_powered[i]) requested[power_group[i]]=1;
+    requested &= ~switch_faults;
+    for(int i=1;i<=hub_port_count;i++) begin
+      if(requested[i] && !active_switches[i]) switch_ready_at[i]=$time+switch_rise_time;
+      port_vbus[i]=requested[power_group[i]];
+    end
+    active_switches=requested;
+  endfunction
+
+  function automatic void reset_hub_power();
+    if(!hub_power_model) return;
+    for(int i=1;i<=hub_port_count;i++) power_down_port(i);
+    port_overcurrent_change='0;
+    hub_overcurrent_change=0;
+    hub_local_power_change=0;
+    update_hub_switches();
+  endfunction
+
+  function automatic bit set_hub_local_power_lost(input bit lost);
+    if(!hub_power_model || !configuration || !self_powered) return 0;
+    if(hub_local_power_lost==lost) return 1;
+    hub_local_power_lost=lost;
+    hub_local_power_change=1;
+    if(lost) begin
+      for(int i=1;i<=hub_port_count;i++) power_down_port(i);
+      update_hub_switches();
+    end
+    return 1;
+  endfunction
+
+  function automatic bit set_hub_overcurrent(input int unsigned port_no,input bit active);
+    bit fault;
+    int unsigned group;
+    if(!hub_power_model || !configuration || hub_overcurrent_mode[1]) return 0;
+    if(hub_overcurrent_mode==0) begin
+      if(port_no!=0) return 0;
+      group=1;
+    end else begin
+      if(!valid_hub_port(port_no)) return 0;
+      group=overcurrent_group[port_no];
+    end
+    overcurrent_inputs[group]=active;
+    switch_faults='0;
+    for(int i=1;i<=hub_port_count;i++)
+      if(overcurrent_inputs[overcurrent_group[i]]) switch_faults[power_group[i]]=1;
+    for(int i=1;i<=hub_port_count;i++) begin
+      fault=switch_faults[power_group[i]];
+      if(hub_overcurrent_mode==1 && port_overcurrent[i]!=fault)
+        port_overcurrent_change[i]=1;
+      port_overcurrent[i]=hub_overcurrent_mode==1 && fault;
+      if(fault) power_down_port(i);
+    end
+    if(hub_overcurrent_mode==0 && hub_overcurrent!=active) hub_overcurrent_change=1;
+    hub_overcurrent=hub_overcurrent_mode==0 && active;
+    update_hub_switches();
+    return 1;
+  endfunction
+
   function automatic void commit_port_action();
     int port_no;
     port_no=pending_port;
     case(pending_port_action)
-      PORT_ACTION_SUSPEND: if(!port_routes_paused(port_no)) begin
+      PORT_ACTION_SUSPEND: if(port_connected[port_no] && !port_routes_paused(port_no)) begin
         port_suspended[port_no]=1;
         discard_port_work(port_no);
       end
@@ -427,6 +571,17 @@ interface usb20_responder_if  (
         recovery_until[port_no]=0;
         discard_port_work(port_no);
       end
+      PORT_ACTION_POWER_ON: if(!hub_local_power_lost && !switch_faults[power_group[port_no]]) begin
+        port_powered[port_no]=1;
+        update_hub_switches();
+      end
+      PORT_ACTION_POWER_OFF: begin
+        power_down_port(port_no);
+        update_hub_switches();
+      end
+      PORT_ACTION_ACK_OVERCURRENT: port_overcurrent_change[port_no]=0;
+      HUB_ACTION_ACK_OVERCURRENT: hub_overcurrent_change=0;
+      HUB_ACTION_ACK_LOCAL_POWER: hub_local_power_change=0;
       PORT_ACTION_ACK_CONNECTION: port_connection_change[port_no]=0;
       PORT_ACTION_ACK_ENABLE: port_enable_change[port_no]=0;
       PORT_ACTION_ACK_SUSPEND: port_suspend_change[port_no]=0;
@@ -453,7 +608,7 @@ interface usb20_responder_if  (
   endtask
   function automatic void attach_port(input int port_no,input bit detect_connection=0);
     if(port_no<1 || port_no>127 || port_work.exists(port_no) ||
-       (hub_port_count && port_no>hub_port_count))
+       (hub_port_count && port_no>hub_port_count) || (hub_power_model && !detect_connection))
       $fatal(1,"Invalid or duplicate USB translator port");
     port_work[port_no]=new();
     port_detect_connection[port_no]=detect_connection;
@@ -698,6 +853,9 @@ interface usb20_responder_if  (
     port_connected='0; port_connection_change='0;
     port_disabled=port_detect_connection;
     foreach(port_work[i]) port_connected[i]=!port_detect_connection[i];
+    overcurrent_inputs='0; switch_faults='0; port_overcurrent='0;
+    hub_overcurrent=0; hub_local_power_lost=0;
+    reset_hub_power();
     foreach(recovery_until[i]) recovery_until[i]=0;
     foreach(port_work[i]) while(port_work[i].try_get(stale)) begin end
     control_out.delete(); class_pending=-1; translated.delete(); partial_iso.delete();
@@ -818,7 +976,7 @@ interface usb20_responder_if  (
         pending_port_action=PORT_ACTION_NONE;
         if(split_hub && high_speed && (payload[0] inside {8'h23,8'ha3}))
           port_class_setup(payload);
-        else if(split_hub && high_speed && payload[0]==8'ha0)
+        else if(split_hub && high_speed && (payload[0] inside {8'ha0,8'h20}))
           hub_class_setup(payload);
         else if(payload[0][6:5]==1) class_setup(payload);
         else if(payload[0][6:5]!=0) stalled[0]=1;
@@ -1232,7 +1390,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
   endtask
 
   wire [1:0] raw_pins={dp_in,dm_in};
-  wire receiver_enabled=bus.oe===1'b0 && hub.rst_n===1 &&
+  wire receiver_enabled=bus.oe===1'b0 && hub.rst_n===1 && hub.port_powered[PORT_NO] &&
                         !hub.port_resetting[PORT_NO] && !hub.port_resuming[PORT_NO];
   wire connect_candidate=receiver_enabled &&
       (((AUTO_SPEED || !LOW_SPEED) && raw_pins===2'b10) ||
@@ -1249,12 +1407,16 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
   task automatic monitor_connection();
     logic [1:0] connect_level;
     forever begin
-      wait(connect_candidate);
+      wait(hub.port_powered[PORT_NO]);
+      while(hub.port_powered[PORT_NO] && !hub.hub_port_power_ready(PORT_NO))
+        #(hub.switch_ready_at[hub.power_group[PORT_NO]]-$time);
+      wait(connect_candidate || !hub.port_powered[PORT_NO]);
+      if(!hub.hub_port_power_ready(PORT_NO)) continue;
       connect_level=raw_pins;
       fork
         begin
           #2500ns;
-          if(connect_candidate && raw_pins===connect_level) begin
+          if(connect_candidate && raw_pins===connect_level && hub.hub_port_power_ready(PORT_NO)) begin
             hub.stream_iso[PORT_NO]=STREAM_ISO && connect_level==2'b10;
             hub.update_port_connection(PORT_NO,1,connect_level==2'b01);
           end
@@ -1264,7 +1426,8 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
       disable fork;
       if(!hub.port_connected[PORT_NO]) continue;
       while(hub.port_connected[PORT_NO]) begin
-        wait(disconnect_candidate);
+        wait(disconnect_candidate || !hub.port_connected[PORT_NO]);
+        if(!hub.port_connected[PORT_NO]) break;
         fork
           begin
             do begin
@@ -1274,7 +1437,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
             end while($realtime<disconnect_guard_until+2500ns);
             if(disconnect_candidate) hub.update_port_connection(PORT_NO,0,0);
           end
-          wait(!disconnect_candidate);
+          wait(!disconnect_candidate || !hub.port_connected[PORT_NO]);
         join_any
         disable fork;
       end

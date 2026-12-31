@@ -13,7 +13,7 @@ The disconnect detector qualifies continuous SE0 or SE1 for 2.5 µs while the hu
 
 GET_STATUS returns PORT_CONNECTION and PORT_LOW_SPEED for the current attachment. CLEAR_FEATURE(C_PORT_CONNECTION) clears only that port's connection latch. When configured, the hub's interrupt IN bitmap includes the changed port until the latch is cleared. Other ports can continue using the hub while a device is replaced.
 
-This is a digital D+/D- model of powered full-speed and low-speed ports. VBUS switching, over-current reporting and high-speed chirp negotiation remain separate scope items. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.3, 11.5.1, 11.5.2.2 and 11.24.2.
+This is a digital D+/D- model of powered full-speed and low-speed ports. The optional hub power model adds logical VBUS and over-current signaling to this mode. High-speed chirp negotiation remains a separate scope item. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.3, 11.5.1, 11.5.2.2 and 11.24.2.
 
 ~~~systemverilog
 
@@ -64,3 +64,7 @@ This is a digital D+/D- model of powered full-speed and low-speed ports. VBUS sw
 
 
 Runtime qualification remains NOT_RUN.
+
+## Hub port power and over-current
+
+See [Model USB hub port power groups and overcurrent status](hub_port_power.md). Runtime qualification remains NOT_RUN.
