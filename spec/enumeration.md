@@ -46,3 +46,7 @@ Discover without activating, then select the last advertised value.
 ~~~
 
 Implementation only. Simulation, independent DUT qualification and coverage remain pending.
+
+## Full-speed remote wakeup
+
+See [Support device initiated USB remote wakeup on direct full speed links](fs_remote_wakeup.md). Runtime qualification remains NOT_RUN.

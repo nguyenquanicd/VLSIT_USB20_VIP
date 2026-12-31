@@ -23,3 +23,7 @@ Status 0 indicates the host signaling completed. Status 1 denotes invalid parame
 
 
 Runtime qualification remains NOT_RUN.
+
+## Full-speed remote wakeup
+
+See [Support device initiated USB remote wakeup on direct full speed links](fs_remote_wakeup.md). Runtime qualification remains NOT_RUN.

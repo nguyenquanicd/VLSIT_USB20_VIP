@@ -1265,6 +1265,24 @@ task automatic hub_calendar(inout reservation_t entries[$],input bit share_slots
 endtask
 
 
+// Common host signaling, including the full-speed recovery SOFs.
+task automatic fs_drive_resume(input time resume_time,input int unsigned first_frame);
+  oe=1; dp_out=0; dm_out=1;
+  #(resume_time); tick();
+  // Low-speed EOP uses 16 full-speed bit ticks of SE0, then 8 of J.
+  dp_out=0; dm_out=0; repeat(16) tick();
+  dp_out=1; dm_out=0; repeat(8) tick();
+  oe=0;
+  for(int f=0;f<10;f++) begin
+    realtime started,remaining;
+    started=$realtime;
+    host_packet(5,0,0,(first_frame+f)%2048,{});
+    remaining=1ms-($realtime-started);
+    if(remaining>0.0) #(remaining);
+  end
+endtask
+
+
 // Direct full-speed, host-initiated suspend and resume.
 task automatic fs_suspend_resume(input time quiet_time,resume_time,
     input int unsigned first_frame,output int unsigned status);
@@ -1285,21 +1303,51 @@ task automatic fs_suspend_resume(input time quiet_time,resume_time,
           disable fork;
         end join
         if(quiet && {dp_in,dm_in}===2'b10) begin
-          oe=1; dp_out=0; dm_out=1;
-          #(resume_time); tick();
-          // Low-speed EOP uses 16 full-speed bit ticks of SE0, then 8 of J.
-          dp_out=0; dm_out=0; repeat(16) tick();
-          dp_out=1; dm_out=0; repeat(8) tick();
-          oe=0;
-          for(int f=0;f<10;f++) begin
-            realtime started,remaining;
-            started=$realtime;
-            host_packet(5,0,0,(first_frame+f)%2048,{});
-            remaining=1ms-($realtime-started);
-            if(remaining>0.0) #(remaining);
-          end
+          fs_drive_resume(resume_time,first_frame);
           status=0;
         end else status=2;
+        done=1;
+      end
+      wait(rst_n!==1);
+    join_any
+    disable fork;
+  end join
+  if(!done) begin idle(); status=4; end
+endtask
+
+
+// Arm before the device starts to drive K on a suspended direct link.
+task automatic fs_wait_remote_wakeup(input time wait_time,resume_time,
+    input int unsigned first_frame,output int unsigned status);
+  bit detected,done;
+  status=1;
+  if(high_speed || oe!==0 || $isunknown({wait_time,resume_time,first_frame}) ||
+     !wait_time || resume_time<20ms || first_frame>2047) return;
+  if(rst_n!==1) begin status=4; return; end
+  if({dp_in,dm_in}!==2'b10) begin status=2; return; end
+  fork begin
+    fork
+      begin
+        fork begin
+          fork
+            begin
+              wait({dp_in,dm_in}!==2'b10);
+              if({dp_in,dm_in}===2'b01) begin
+                fork begin
+                  fork
+                    begin repeat(2) tick(); detected={dp_in,dm_in}===2'b01; end
+                    wait({dp_in,dm_in}!==2'b01);
+                  join_any
+                  disable fork;
+                end join
+              end
+              status=detected?0:2;
+            end
+            begin #(wait_time); status=3; end
+          join_any
+          disable fork;
+        end join
+        if(detected) fs_drive_resume(resume_time,first_frame);
         done=1;
       end
       wait(rst_n!==1);

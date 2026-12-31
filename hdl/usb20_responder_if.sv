@@ -55,6 +55,19 @@ interface usb20_responder_if  (
   bit [15:0] iso_in=0,iso_out=0;
   bit [15:0] halt_in,halt_out;
   int pending_configuration,pending_halt;
+  bit remote_wakeup_capable,self_powered;
+  bit remote_wakeup_enabled;
+  bit remote_wakeup_by_config[byte unsigned];
+  int pending_remote_wakeup=-1;
+  bit fs_wakeup_busy;
+  longint unsigned fs_wakeup_signals=0;
+
+  function automatic bit can_remote_wake();
+    if(!configuration) return 0;
+    if(remote_wakeup_by_config.exists(configuration))
+      return remote_wakeup_by_config[configuration];
+    return remote_wakeup_capable;
+  endfunction
   bit pending_direction,pending_set;
   // Zero capacity selects the original observation-only OUT sink.
   int unsigned out_capacity[16],in_capacity[16];
@@ -126,6 +139,7 @@ interface usb20_responder_if  (
     if(!interfaces.install(bytes)) return 0;
     desc=new(); desc.data=bytes; desc.count=bytes.size();
     descriptors[{8'h02,idx}]=desc;
+    remote_wakeup_by_config[bytes[5]]=bytes[7][5];
     return 1;
   endfunction
   function automatic void update_types();
@@ -135,6 +149,7 @@ interface usb20_responder_if  (
     if(pending_address>=0) begin device_address=pending_address; pending_address=-1; end
     if(pending_configuration>=0) begin
       configuration=pending_configuration; pending_configuration=-1;
+      remote_wakeup_enabled=0;
       interfaces.configure(configuration);
       update_types();
       halt_in=0; halt_out=0; in_toggle[15:1]=0; out_toggle[15:1]=0;
@@ -150,6 +165,10 @@ interface usb20_responder_if  (
         if(changed[16+i]) in_queue[i].delete();
         if(changed[i]) out_queue[i].delete();
       end
+    end
+    if(pending_remote_wakeup>=0) begin
+      remote_wakeup_enabled=can_remote_wake() && pending_remote_wakeup!=0;
+      pending_remote_wakeup=-1;
     end
     if(pending_halt>=0) begin
       if(pending_direction) begin
@@ -476,6 +495,7 @@ interface usb20_responder_if  (
     control_out.delete(); class_pending=-1; translated.delete(); partial_iso.delete();
     pending_interface=-1; interfaces.configure(0); update_types();
     pending_configuration=-1; pending_halt=-1; halt_in=0; halt_out=0;
+    pending_remote_wakeup=-1; remote_wakeup_enabled=0; fs_wakeup_busy=0;
     hid_idle.delete(); hid_protocol.delete(); line_state.delete();
     link.idle(); device_address=0; pending_address=-1; configuration=0; in_toggle=0; out_toggle=0; control.delete(); stalled=0;
   endtask
@@ -579,6 +599,7 @@ interface usb20_responder_if  (
         if(ep || payload.size()!=8 || info[0]!=3) return;
         in_toggle[0]=1; out_toggle[0]=1; stalled[0]=0; control.delete(); pending_address=-1;
         class_pending=-1; control_out.delete(); pending_configuration=-1; pending_halt=-1;
+        pending_remote_wakeup=-1;
         pending_interface=-1;
         if(payload[0][6:5]==1) class_setup(payload);
         else if(payload[0][6:5]!=0) stalled[0]=1;
@@ -612,7 +633,10 @@ interface usb20_responder_if  (
           1,3: begin
             int endpoint;
             endpoint=payload[4][3:0];
-            if(payload[0]!=2 || payload[2]!=0 || payload[3]!=0 || !endpoint ||
+            if(payload[0]==0 && payload[2]==1 && payload[3]==0 && payload[4]==0 &&
+               payload[5]==0 && payload[6]==0 && payload[7]==0 && can_remote_wake())
+              pending_remote_wakeup=payload[1]==3;
+            else if(payload[0]!=2 || payload[2]!=0 || payload[3]!=0 || !endpoint ||
                payload[4][6:4] || payload[5] || payload[6] || payload[7] ||
                !interfaces.enabled(payload[4][7],endpoint) ||
                (payload[4][7]?iso_in[endpoint]:iso_out[endpoint])) stalled[0]=1;
@@ -628,7 +652,12 @@ interface usb20_responder_if  (
             if(payload[0]==8'h82 && !interfaces.enabled(payload[4][7],endpoint)) stalled[0]=1;
             else if(payload[0]==8'h82)
               halted=stalled[endpoint] || (payload[4][7]?halt_in[endpoint]:halt_out[endpoint]);
-            control.push_back(halted); control.push_back(0);
+            if(payload[0]==8'h80) begin
+              if(payload[2] || payload[3] || payload[4] || payload[5] ||
+                 payload[6]!=2 || payload[7]) stalled[0]=1;
+              else control.push_back({30'b0,remote_wakeup_enabled,self_powered});
+            end else control.push_back(halted);
+            control.push_back(0);
           end
           default: stalled[0]=1;
         endcase
@@ -669,7 +698,7 @@ interface usb20_responder_if  (
     if(rst_n!==1 || !fs_suspend_enable || high_speed) begin
       fs_suspended=0; fs_qualified_k=0; fs_line_since=$realtime;
       fs_last_line='x;
-      if(rst_n!==1) begin fs_suspends=0; fs_resumes=0; end
+      if(rst_n!==1) begin fs_suspends=0; fs_resumes=0; fs_wakeup_signals=0; end
     end else if(line_state!==fs_last_line) begin
       if(fs_suspended) begin
         if(fs_last_line===2'b01 && line_state===2'b00)
@@ -684,6 +713,30 @@ interface usb20_responder_if  (
       fs_suspended=1; fs_suspends++; fs_qualified_k=0;
     end
   end
+
+  // Only this worker may drive during suspend. Normal responses are blocked.
+  task automatic fs_request_remote_wakeup(input time pulse_time,output int unsigned status);
+    bit done;
+    status=1;
+    if($isunknown(pulse_time) || pulse_time<1ms || pulse_time>15ms) return;
+    if(rst_n!==1) begin status=4; return; end
+    if(!running || high_speed || !fs_suspend_enable || !fs_suspended ||
+       !remote_wakeup_enabled || fs_wakeup_busy || link.oe!==0 ||
+       {dp_in,dm_in}!==2'b10 || fs_last_line!==2'b10 ||
+       $realtime-fs_line_since<5ms) begin status=2; return; end
+    fs_wakeup_busy=1;
+    link.dp_out=0; link.dm_out=1; link.oe=1;
+    fork begin
+      fork
+        begin #(pulse_time); done=1; end
+        wait(rst_n!==1);
+      join_any
+      disable fork;
+    end join
+    link.oe=0; fs_wakeup_busy=0;
+    if(done && rst_n===1) begin fs_wakeup_signals++; status=0; end
+    else status=4;
+  endtask
 
   task automatic serve_awake();
     forever begin

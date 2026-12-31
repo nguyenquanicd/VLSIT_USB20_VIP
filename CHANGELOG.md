@@ -119,3 +119,7 @@ See [Schedule high bandwidth USB interrupt traffic with persistent data toggles]
 ## Full-speed suspend and resume
 
 See [Support host initiated full speed USB suspend and resume](spec/fs_suspend_resume.md). Runtime qualification remains NOT_RUN.
+
+## Full-speed remote wakeup
+
+See [Support device initiated USB remote wakeup on direct full speed links](spec/fs_remote_wakeup.md). Runtime qualification remains NOT_RUN.
