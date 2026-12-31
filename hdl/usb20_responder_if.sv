@@ -4,7 +4,7 @@ package usb20_responder_pkg;
   class packet;
     longint unsigned ticket;
     int unsigned epoch;
-    bit needs_reply;
+    bit needs_reply,cancelled;
     usb20_service_types::iso_pipe stream;
     bit [63:0] address;
     bit [31:0] id,meta,code;
@@ -161,6 +161,7 @@ interface usb20_responder_if  (
       halt_in=0; halt_out=0; in_toggle[15:1]=0; out_toggle[15:1]=0;
       hub_status_packet.delete();
       reset_hub_power();
+      if(split_hub) reset_tt_on_configuration();
     end
     if(pending_interface>=0) begin
       bit [31:0] changed;
@@ -257,7 +258,12 @@ interface usb20_responder_if  (
   // Attached downstream ports use their own clocks and queues. Unattached
   // routes retain the original application-provided completion policy.
   mailbox #(packet) port_work[int];
-  bit translating[int],stream_iso[int],forward_sof[int];
+  bit [1:0] translating[int];
+  bit stream_iso[int],forward_sof[int];
+  bit tt_shared=0;
+  bit [127:1] tt_stopped,tt_wire_busy;
+  packet tt_active[int],tt_held[int][$];
+  bit [15:0] tt_clear_target;
   packet translated[int][$];
   packet partial_iso[int];
   typedef enum {PORT_ACTION_NONE, PORT_ACTION_SUSPEND, PORT_ACTION_RESUME,
@@ -265,7 +271,8 @@ interface usb20_responder_if  (
                 PORT_ACTION_ACK_RESET, PORT_ACTION_ACK_ENABLE,
                 PORT_ACTION_ACK_CONNECTION, PORT_ACTION_POWER_ON, PORT_ACTION_POWER_OFF,
                 PORT_ACTION_ACK_OVERCURRENT, HUB_ACTION_ACK_OVERCURRENT,
-                HUB_ACTION_ACK_LOCAL_POWER} port_action_t;
+                HUB_ACTION_ACK_LOCAL_POWER, TT_ACTION_CLEAR, TT_ACTION_RESET,
+                TT_ACTION_STOP} port_action_t;
   localparam int PORT_RESUME_JOB=0;
   port_action_t pending_port_action=PORT_ACTION_NONE;
   int pending_port;
@@ -396,10 +403,62 @@ interface usb20_responder_if  (
     end else missed_ack[ep]++;
   endtask
 
+  function automatic bit tt_scope_matches(input int port_no,tt_index);
+    return !tt_index || tt_shared || port_no==tt_index;
+  endfunction
+
+  function automatic void tt_state(input int tt_index,input int unsigned length);
+    int unsigned held,active,completed,partial;
+    held=0; active=0; completed=0; partial=0;
+    foreach(tt_held[port_no]) if(tt_scope_matches(port_no,tt_index))
+      held+=tt_held[port_no].size();
+    foreach(tt_active[port_no])
+      if(tt_scope_matches(port_no,tt_index) && !tt_active[port_no].cancelled) active++;
+    foreach(translated[route]) if(tt_scope_matches(route>>12,tt_index))
+      completed+=translated[route].size();
+    foreach(partial_iso[route]) if(tt_scope_matches(route>>12,tt_index)) partial++;
+    control='{0,0,0,0,1};
+    for(int i=0;i<3;i++) control.push_back(32'((held>>(8*i))&255));
+    for(int i=0;i<3;i++) control.push_back(32'((active>>(8*i))&255));
+    for(int i=0;i<3;i++) control.push_back(32'((completed>>(8*i))&255));
+    for(int i=0;i<3;i++) control.push_back(32'((partial>>(8*i))&255));
+    while(control.size()>length) void'(control.pop_back());
+  endfunction
+
+  function automatic void tt_class_setup(input logic [31:0] setup[$]);
+    int tt_index;
+    bit [15:0] value,length;
+    tt_index=setup[4];
+    value={setup[3][7:0],setup[2][7:0]};
+    length={setup[7][7:0],setup[6][7:0]};
+    if(!configuration || setup[5] ||
+       (tt_shared?tt_index!=1:!valid_hub_port(tt_index))) begin
+      stalled[0]=1;
+      return;
+    end
+    pending_port=tt_index;
+    case({setup[0][7:0],setup[1][7:0]})
+      16'h2308: begin
+        if(length || value[14:13] || !(value[12:11] inside {0,2})) stalled[0]=1;
+        else begin tt_clear_target=value; pending_port_action=TT_ACTION_CLEAR; end
+      end
+      16'h2309,16'h230b: begin
+        if(length || value) stalled[0]=1;
+        else pending_port_action=setup[1]==9?TT_ACTION_RESET:TT_ACTION_STOP;
+      end
+      16'ha30a: begin
+        if(value || !(tt_shared?tt_stopped[1]:tt_stopped[tt_index])) stalled[0]=1;
+        else tt_state(tt_index,length);
+      end
+      default: stalled[0]=1;
+    endcase
+  endfunction
+
   function automatic void port_class_setup(input logic [31:0] setup[$]);
     int port_no;
     bit [15:0] status_word,change_word;
     port_no=setup[4];
+    if(setup[1] inside {8,9,10,11}) begin tt_class_setup(setup); return; end
     if(!valid_hub_port(port_no) || setup[3] || setup[5] || setup[7]) begin
       stalled[0]=1;
       return;
@@ -451,9 +510,73 @@ interface usb20_responder_if  (
     endcase
   endfunction
 
+  function automatic bit tt_target_matches(input int route,input bit [1:0] et,
+                                              input bit clear_only);
+    return !clear_only || (route[11:0]=={tt_clear_target[10:0],tt_clear_target[15]} &&
+                           et==tt_clear_target[12:11]);
+  endfunction
+
+  function automatic void cancel_tt_packet(input packet item);
+    item.cancelled=1;
+    if(item.stream!=null) item.stream.failed=1;
+  endfunction
+
+  function automatic void apply_tt_action(input int tt_index,input port_action_t action);
+    packet item,retain[$];
+    bit stop_only,clear_only;
+    stop_only=action==TT_ACTION_STOP;
+    clear_only=action==TT_ACTION_CLEAR;
+    for(int port_no=1;port_no<=127;port_no++) begin
+      if(!tt_scope_matches(port_no,tt_index)) continue;
+      if(!clear_only) tt_stopped[port_no]=stop_only;
+      if(!stop_only && tt_active.exists(port_no) &&
+         tt_target_matches(tt_active[port_no].id,tt_active[port_no].meta[18:17],clear_only))
+        cancel_tt_packet(tt_active[port_no]);
+      if(port_work.exists(port_no)) begin
+        while(port_work[port_no].try_get(item)) begin
+          if(!(item.side[0] inside {1,9,13}) ||
+             !tt_target_matches(item.id,item.meta[18:17],clear_only)) retain.push_back(item);
+          else if(stop_only) tt_held[port_no].push_back(item);
+          else cancel_tt_packet(item);
+        end
+        while(retain.size()) void'(port_work[port_no].try_put(retain.pop_front()));
+      end
+      if(!stop_only && tt_held.exists(port_no)) begin
+        for(int j=tt_held[port_no].size()-1;j>=0;j--)
+          if(tt_target_matches(tt_held[port_no][j].id,tt_held[port_no][j].meta[18:17],clear_only)) begin
+            cancel_tt_packet(tt_held[port_no][j]);
+            tt_held[port_no].delete(j);
+          end
+        if(!tt_held[port_no].size()) tt_held.delete(port_no);
+      end
+    end
+    if(stop_only) return;
+    foreach(translating[route])
+      if(tt_scope_matches(route>>12,tt_index) &&
+         tt_target_matches(route,translating[route],clear_only)) translating.delete(route);
+    foreach(translated[route]) if(tt_scope_matches(route>>12,tt_index)) begin
+      for(int j=translated[route].size()-1;j>=0;j--)
+        if(tt_target_matches(route,translated[route][j].meta[18:17],clear_only)) begin
+          cancel_tt_packet(translated[route][j]);
+          translated[route].delete(j);
+        end
+      if(!translated[route].size()) translated.delete(route);
+    end
+    if(!clear_only) foreach(partial_iso[route]) if(tt_scope_matches(route>>12,tt_index)) begin
+      cancel_tt_packet(partial_iso[route]);
+      partial_iso.delete(route);
+    end
+  endfunction
+
+  function automatic void reset_tt_on_configuration();
+    apply_tt_action(0,TT_ACTION_RESET);
+  endfunction
+
   function automatic void discard_port_work(input int port_no);
     packet item;
     if(!port_work.exists(port_no)) return;
+    if(tt_active.exists(port_no)) cancel_tt_packet(tt_active[port_no]);
+    if(tt_held.exists(port_no)) tt_held.delete(port_no);
     while(port_work[port_no].try_get(item)) begin end
     foreach(partial_iso[key]) if((key>>12)==port_no) begin
       if(partial_iso[key].stream!=null) partial_iso[key].stream.failed=1;
@@ -582,6 +705,8 @@ interface usb20_responder_if  (
       PORT_ACTION_ACK_OVERCURRENT: port_overcurrent_change[port_no]=0;
       HUB_ACTION_ACK_OVERCURRENT: hub_overcurrent_change=0;
       HUB_ACTION_ACK_LOCAL_POWER: hub_local_power_change=0;
+      TT_ACTION_CLEAR,TT_ACTION_RESET,TT_ACTION_STOP:
+        apply_tt_action(port_no,pending_port_action);
       PORT_ACTION_ACK_CONNECTION: port_connection_change[port_no]=0;
       PORT_ACTION_ACK_ENABLE: port_enable_change[port_no]=0;
       PORT_ACTION_ACK_SUSPEND: port_suspend_change[port_no]=0;
@@ -689,7 +814,7 @@ interface usb20_responder_if  (
     end
     pid=info[0]; rd=pid==9; addr=bytes[0][6:0]; ep=bytes[0][10:7];
     route=route_key(port_no,addr,ep,rd);
-    if(port_work.exists(port_no) && port_routes_paused(port_no)) begin
+    if(tt_stopped[port_no] || (port_work.exists(port_no) && port_routes_paused(port_no))) begin
       if(complete) send_packet(6,{});
       else if(!rd) begin
         link.capture_frame(bytes,info,rc);
@@ -773,7 +898,7 @@ interface usb20_responder_if  (
           if(et inside {0,2}) send_packet(10,{});
           return;
         end
-        translating[route]=1;
+        translating[route]=et[1:0];
       end
       work_item=new q; work_item.epoch=reset_epoch;
       port_work[port_no].put(work_item);
@@ -846,6 +971,7 @@ interface usb20_responder_if  (
     packet stale;
     iso_boundary(1);
     saved_token=0; frame_seen=0; translating.delete();
+    tt_stopped='0; tt_wire_busy='0; tt_active.delete(); tt_held.delete();
     pending_port_action=PORT_ACTION_NONE;
     hub_status_packet.delete();
     port_suspended='0; port_resuming='0; port_suspend_change='0;
@@ -1292,10 +1418,10 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
     if(q.data.size()>(slow?8:iso?1023:64)) return;
     // Start only at a local launch edge, even for an asynchronous SSPLIT.
     bus.tick();
-    if(hub.port_suspended[PORT_NO]) return;
+    if(q.cancelled || hub.port_suspended[PORT_NO]) return;
     if(iso && q.write && q.stream!=null) begin
       repeat(ISO_LEAD_BITS) bus.tick();
-      if(q.stream.failed || hub.port_suspended[PORT_NO]) return;
+      if(q.cancelled || q.stream.failed || hub.port_suspended[PORT_NO]) return;
       bus.host_packet(1,q.address,ep,0,{});
       bus.emit_iso_stream(q.stream);
       if(!q.stream.failed) result.code=2;
@@ -1307,7 +1433,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
       bus.host_emit(q.side[1],0,0,0,q.data);
       if(iso) begin result.code=2; repeat(2) bus.tick(); return; end
     end else bus.host_emit(9,q.address,ep,0,{});
-    if(iso && STREAM_ISO && !q.write) begin
+    if(iso && STREAM_ISO && !q.write && !q.cancelled) begin
       result.stream=new();
       bus.iso_rx=result.stream;
       hub.translated[q.id].push_back(result);
@@ -1379,8 +1505,21 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
       if(q.side[0]==hub.PORT_RESUME_JOB) begin resume_port(); continue; end
       if(hub.port_suspended[PORT_NO]) continue;
       if(q.side[0]==5) begin emit_marker(q); continue; end
+      hub.tt_active[PORT_NO]=q;
+      while(hub.tt_shared && (|hub.tt_wire_busy) && !q.cancelled && !hub.tt_stopped[PORT_NO])
+        bus.tick();
+      if(q.cancelled) begin hub.tt_active.delete(PORT_NO); continue; end
+      if(hub.tt_stopped[PORT_NO]) begin
+        hub.tt_held[PORT_NO].push_back(q);
+        hub.tt_active.delete(PORT_NO);
+        continue;
+      end
+      hub.tt_wire_busy[PORT_NO]=1;
       execute(q,r);
-      if(hub.rst_n!==1 || q.epoch!=hub.reset_epoch || hub.port_suspended[PORT_NO]) continue;
+      hub.tt_wire_busy[PORT_NO]=0;
+      hub.tt_active.delete(PORT_NO);
+      if(q.cancelled || hub.rst_n!==1 || q.epoch!=hub.reset_epoch ||
+         hub.port_suspended[PORT_NO]) continue;
       if(r.code==12) errors++; else forwarded++;
       if(q.meta[18:17]!=1 || !q.write) begin
         if(r.stream==null) hub.translated[q.id].push_back(r);
@@ -1475,6 +1614,8 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
         join_any
         disable fork;
       end
+      hub.tt_wire_busy[PORT_NO]=0;
+      hub.tt_active.delete(PORT_NO);
       bus.iso_rx=null;
       bus.idle();
     end

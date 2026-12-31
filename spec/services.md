@@ -124,3 +124,7 @@ See [Detect USB hub port attachment and speed](hub_hot_plug.md). Runtime qualifi
 ## Hub port power and over-current
 
 See [Model USB hub port power groups and overcurrent status](hub_port_power.md). Runtime qualification remains NOT_RUN.
+
+## Transaction translator recovery
+
+See [Implement USB hub transaction translator recovery](hub_tt_recovery.md). Runtime qualification remains NOT_RUN.

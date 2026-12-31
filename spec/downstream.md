@@ -65,3 +65,7 @@ See [Implement USB hub downstream reset and port disable](hub_port_reset.md). Ru
 ## Downstream hot plug and speed detection
 
 See [Detect USB hub port attachment and speed](hub_hot_plug.md). Runtime qualification remains NOT_RUN.
+
+## Transaction translator recovery
+
+See [Implement USB hub transaction translator recovery](hub_tt_recovery.md). Runtime qualification remains NOT_RUN.

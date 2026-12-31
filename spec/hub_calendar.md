@@ -41,3 +41,7 @@ See [Handle high bandwidth isochronous microframes on USB host and responder](is
 ## Hub port wake and status interrupt
 
 See [Report USB hub port wake on the status interrupt endpoint](hub_status_interrupt.md). Runtime qualification remains NOT_RUN.
+
+## Transaction translator recovery
+
+See [Implement USB hub transaction translator recovery](hub_tt_recovery.md). Runtime qualification remains NOT_RUN.
