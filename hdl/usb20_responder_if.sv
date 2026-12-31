@@ -1281,10 +1281,36 @@ interface usb20_responder_if  (
   end
 
   bit fs_suspend_enable,fs_suspended;
+  bit hs_chirp_enable,hs_chirp_active;
+  bit hs_suspend_enable,hs_suspended,hs_resume_pending,hs_seen_j;
+  bit hub_global_resume_enable;
+  bit fs_hub_k,hs_hub_k;
+  bit [127:1] fs_hub_targets,hs_hub_targets;
+  int unsigned fs_hub_wake_origin,hs_hub_wake_origin;
+  wire hub_global_k=high_speed?hs_hub_k:fs_hub_k;
+  wire [127:1] hub_global_targets=high_speed?hs_hub_targets:fs_hub_targets;
+  bit fs_qualified_k;
+  function automatic bit hub_global_eor();
+    return high_speed?hs_resume_pending:fs_qualified_k;
+  endfunction
   longint unsigned fs_suspends=0,fs_resumes=0;
   logic [1:0] fs_last_line;
   realtime fs_line_since;
-  bit fs_qualified_k;
+
+  function automatic bit hub_global_suspended();
+    return hub_global_resume_enable &&
+           (high_speed?(split_hub && hs_suspended):(fs_repeater_enable && fs_suspended));
+  endfunction
+
+  function automatic bit [127:1] hub_resume_destinations(input int unsigned origin);
+    bit [127:1] targets;
+    targets='0;
+    foreach(port_work[i])
+      if(port_powered[i] && port_connected[i] && !port_disabled[i] &&
+         !port_resetting[i] && !port_resuming[i] &&
+         (!port_suspended[i] || i==origin)) targets[i]=1;
+    return targets;
+  endfunction
 
   always @(posedge clk or negedge rst_n) begin
     logic [1:0] line_state;
@@ -1292,6 +1318,7 @@ interface usb20_responder_if  (
     if(rst_n!==1 || fs_bus_reset_active || !fs_suspend_enable || high_speed) begin
       fs_suspended=0; fs_qualified_k=0; fs_line_since=$realtime;
       fs_last_line='x;
+      fs_hub_k=0; fs_hub_targets='0; fs_hub_wake_origin=0;
       if(rst_n!==1) begin fs_suspends=0; fs_resumes=0; fs_wakeup_signals=0; end
     end else if(line_state!==fs_last_line) begin
       if(fs_suspended) begin
@@ -1301,26 +1328,25 @@ interface usb20_responder_if  (
                 $realtime-fs_line_since>=1250ns && $realtime-fs_line_since<=1500ns) begin
           fs_suspended=0; fs_resumes++; fs_qualified_k=0;
         end else fs_qualified_k=0;
+
+        if(hub_global_suspended() && line_state===2'b01 && fs_last_line===2'b10) begin
+          fs_hub_targets=hub_resume_destinations(fs_hub_wake_origin);
+          fs_hub_k=1;
+        end else begin
+          fs_hub_k=0;
+          if(!fs_qualified_k) fs_hub_wake_origin=0;
+        end
       end
       fs_last_line=line_state; fs_line_since=$realtime;
     end else if(!fs_suspended && line_state===2'b10 && $realtime-fs_line_since>=3ms) begin
       fs_suspended=1; fs_suspends++; fs_qualified_k=0;
+      fs_hub_k=0; fs_hub_targets='0; fs_hub_wake_origin=0;
       if(fs_repeater_enable) begin
         repeater_sof_seen=0; repeater_timer_locked=0; repeater_return_cutoff=0;
       end
     end
   end
 
-  bit hs_chirp_enable,hs_chirp_active;
-  bit hs_suspend_enable,hs_suspended,hs_resume_pending,hs_seen_j;
-  bit hub_global_resume_enable;
-  bit hub_global_k;
-  bit [127:1] hub_global_targets;
-  int unsigned hub_wake_origin;
-
-  function automatic bit hub_global_suspended();
-    return split_hub && high_speed && hub_global_resume_enable && hs_suspended;
-  endfunction
   wire hs_full_speed_term=hs_suspended && !hs_resume_pending;
   bit hs_wakeup_busy,hs_has_suspend_j;
   longint unsigned hs_suspends=0,hs_resumes=0,hs_wakeup_signals=0;
@@ -1332,7 +1358,7 @@ interface usb20_responder_if  (
     line_state={dp_in,dm_in};
     if(rst_n!==1 || hs_chirp_active || !hs_suspend_enable || !high_speed) begin
       hs_suspended=0; hs_resume_pending=0; hs_seen_j=0;
-      hub_global_k=0; hub_global_targets='0; hub_wake_origin=0;
+      hs_hub_k=0; hs_hub_targets='0; hs_hub_wake_origin=0;
       hs_last_line='x; hs_line_since=$realtime; hs_idle_since=$realtime;
       hs_has_suspend_j=0;
       if(rst_n!==1) begin hs_suspends=0; hs_resumes=0; hs_wakeup_signals=0; end
@@ -1347,25 +1373,20 @@ interface usb20_responder_if  (
         if(line_state===2'b01) begin
           hs_seen_j=hs_last_line===2'b10;
           if(hub_global_suspended() && hs_seen_j) begin
-            hub_global_targets='0;
-            foreach(port_work[port_no])
-              if(port_connected[port_no] && !port_disabled[port_no] &&
-                 !port_resetting[port_no] && !port_resuming[port_no] &&
-                 (!port_suspended[port_no] || port_no==hub_wake_origin))
-                hub_global_targets[port_no]=1;
-            hub_global_k=1;
+            hs_hub_targets=hub_resume_destinations(hs_hub_wake_origin);
+            hs_hub_k=1;
           end
         end else begin
           hs_seen_j=0;
-          hub_global_k=0;
-          if(!hs_resume_pending) hub_wake_origin=0;
+          hs_hub_k=0;
+          if(!hs_resume_pending) hs_hub_wake_origin=0;
         end
       end
       hs_last_line=line_state; hs_line_since=$realtime;
     end else if(!hs_suspended && line_state===2'b00 && $realtime-hs_line_since>=3ms) begin
       hs_suspended=1; hs_suspends++; hs_seen_j=0;
       repeater_sof_seen=0; repeater_timer_locked=0; repeater_return_cutoff=0;
-      hub_global_k=0; hub_global_targets='0; hub_wake_origin=0;
+      hs_hub_k=0; hs_hub_targets='0; hs_hub_wake_origin=0;
       hs_has_suspend_j=0; hs_idle_since=hs_line_since;
     end else if(hs_resume_pending && line_state===2'b00 && $realtime-hs_line_since>=1334ns) begin
       hs_suspended=0; hs_resume_pending=0; hs_resumes++; hs_line_since=$realtime;
@@ -1421,11 +1442,19 @@ interface usb20_responder_if  (
 
   task automatic relay_hub_wake(input int unsigned port_no);
     int unsigned status;
-    if(!hub_global_suspended() || hub_global_k || hub_wake_origin ||
-       !remote_wakeup_enabled || port_disabled[port_no] || port_resuming[port_no]) return;
-    hub_wake_origin=port_no;
-    hs_request_remote_wakeup(2ms,status);
-    if(status) hub_wake_origin=0;
+    if(!hub_global_suspended() || hub_global_k || !remote_wakeup_enabled ||
+       port_disabled[port_no] || port_resuming[port_no]) return;
+    if(high_speed) begin
+      if(hs_hub_wake_origin) return;
+      hs_hub_wake_origin=port_no;
+      hs_request_remote_wakeup(2ms,status);
+      if(status) hs_hub_wake_origin=0;
+    end else begin
+      if(fs_hub_wake_origin) return;
+      fs_hub_wake_origin=port_no;
+      fs_request_remote_wakeup(2ms,status);
+      if(status) fs_hub_wake_origin=0;
+    end
   endtask
 
   always @(repeater_request or repeater_return_cutoff or negedge rst_n) begin
@@ -1767,14 +1796,15 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
     hub.port_resuming[PORT_NO]=0;
   endtask
 
-  wire global_suspend=hub.split_hub && hub.high_speed &&
-                      hub.hub_global_resume_enable && hub.hs_suspended;
+  wire upstream_suspended=hub.high_speed?hub.hs_suspended:hub.fs_suspended;
+  wire global_suspend=hub.hub_global_resume_enable && upstream_suspended &&
+                      (hub.high_speed?hub.split_hub:hub.fs_repeater_enable);
   wire global_resume_k=hub.hub_global_k && hub.hub_global_targets[PORT_NO];
-  wire remote_wake_k=(hub.high_speed?hub.split_hub:
-                     hub.fs_repeater_enable && !hub.fs_suspended) && hub.port_connected[PORT_NO] &&
-                     !hub.port_disabled[PORT_NO] && !hub.port_resuming[PORT_NO] &&
+  wire remote_wake_k=(hub.high_speed?hub.split_hub:hub.fs_repeater_enable) &&
+                     hub.port_connected[PORT_NO] && !hub.port_disabled[PORT_NO] &&
+                     !hub.port_resuming[PORT_NO] &&
                      (global_suspend?!hub.hub_global_k:
-                      (!hub.hs_suspended && hub.port_suspended[PORT_NO])) &&
+                      (!upstream_suspended && hub.port_suspended[PORT_NO])) &&
                      bus.oe===1'b0 && {bus.dp_in,bus.dm_in}===2'b01;
 
   task automatic reflect_global_resume();
@@ -1784,7 +1814,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
     selective_origin=hub.port_suspended[PORT_NO];
     bus.dp_out=0; bus.dm_out=1; bus.oe=1;
     wait(!global_resume_k);
-    if(hub.hs_resume_pending) begin
+    if(hub.hub_global_eor()) begin
       remaining=20ms-($realtime-started);
       if(remaining>0.0) #(remaining);
       bus.tick();
@@ -2050,6 +2080,7 @@ module usb20_fs_hub_port #(
       !hub.port_resuming[PORT_NO] && !hub.port_resetting[PORT_NO];
   wire pre_setup=hub.fs_pre_active && !hub.fs_pre_payload;
   wire forward_host=enabled && device_oe===1'b0 &&
+      !(hub.hub_global_resume_enable && hub.fs_suspended) &&
       (pre_setup || (upstream_oe===1'b1 && (!low_speed || hub.fs_pre_payload)));
   wire forward_dp=pre_setup?1'b1:upstream_dp;
   wire forward_dm=pre_setup?1'b0:upstream_dm;

@@ -11,7 +11,7 @@ Enable `fs_repeater_enable` with the upstream responder in full-speed mode. Atta
 
 For low-speed control and interrupt exchange through the hub, set `p_low_speed_via_hub` on `usb20_host_transaction_seq` or `usb20_control_request_seq`. The corresponding interface methods accept the same optional trailing flag. The host emits PRE and a four-full-speed-bit setup interval before each downstream low-speed packet. Select a one-bit reference clock for the host using `fs_low_speed_active` as in the example. The API uses an eight-byte payload limit and eight-byte EP0 packets for low-speed control transfers. In the example, wait for port attachment, issue PORT_RESET and allow reset recovery before reading the descriptor at address zero.
 
-The repeater uses digital output-enable indications. The frame guard generates the full-speed EOP at EOF1 and blocks overlapping downstream returns. Cascaded full-speed global remote wake remains open. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 8.6.5, 11.8.4 and 11.8.4.1.
+The repeater uses digital output-enable indications. The frame guard generates the full-speed EOP at EOF1 and blocks overlapping downstream returns. Cascaded full-speed global remote wake uses the optional global resume path. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 8.6.5, 11.8.4 and 11.8.4.1.
 
 ~~~systemverilog
 
@@ -82,3 +82,7 @@ Runtime qualification remains NOT_RUN.
 ## Full-speed hub EOF and repeater collisions
 
 See [Protect USB full-speed frame boundaries and block repeater collisions](hub_fs_eof_collision.md). Runtime qualification remains NOT_RUN.
+
+## Cascaded full-speed hub global wake
+
+See [Relay global resume through cascaded full-speed USB hubs](hub_fs_global_wake.md). Runtime qualification remains NOT_RUN.

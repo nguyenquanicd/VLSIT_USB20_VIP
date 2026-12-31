@@ -191,3 +191,7 @@ See [Repeat full and low speed USB traffic through a full-speed hub](spec/hub_fs
 ## Full-speed hub EOF and repeater collisions
 
 See [Protect USB full-speed frame boundaries and block repeater collisions](spec/hub_fs_eof_collision.md). Runtime qualification remains NOT_RUN.
+
+## Cascaded full-speed hub global wake
+
+See [Relay global resume through cascaded full-speed USB hubs](spec/hub_fs_global_wake.md). Runtime qualification remains NOT_RUN.

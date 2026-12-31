@@ -10,7 +10,7 @@ The full-speed repeater shares the SOF-based timer with the high-speed repeater.
 
 Both repeater speeds select an upstream return owner. A second overlapping native downstream transmitter is blocked for the rest of its current packet, even if the owner releases first. Another packet from that port can compete after it releases its output-enable. Requests seen together are considered in port-number order. Return claims observed during the EOF cutoff cannot re-enter midway through an old packet when the next SOF arrives.
 
-Read `hub.fs_babble_events[port]` and `hub.repeater_collisions[port]` for diagnostics. Fault detection uses the digital transmit-direction and line-state signals supplied by the port fixture. Analog squelch thresholds and cascaded full-speed remote wake remain separate. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 11.2.3, 11.2.5, 11.6.4, 11.8.1 and 11.8.3.
+Read `hub.fs_babble_events[port]` and `hub.repeater_collisions[port]` for diagnostics. Fault detection uses the digital transmit-direction and line-state signals supplied by the port fixture. The optional global wake path supports cascaded full-speed hubs. Analog squelch thresholds remain separate. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 11.2.3, 11.2.5, 11.6.4, 11.8.1 and 11.8.3.
 
 ~~~systemverilog
 
@@ -86,3 +86,7 @@ Read `hub.fs_babble_events[port]` and `hub.repeater_collisions[port]` for diagno
 
 
 Runtime qualification remains NOT_RUN.
+
+## Cascaded full-speed hub global wake
+
+See [Relay global resume through cascaded full-speed USB hubs](hub_fs_global_wake.md). Runtime qualification remains NOT_RUN.
