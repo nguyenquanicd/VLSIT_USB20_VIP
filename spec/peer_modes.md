@@ -32,3 +32,7 @@ See [interface selection](interfaces.md) for GET_INTERFACE, SET_INTERFACE and de
 ## Configuration discovery
 
 See [enumeration](enumeration.md) for descriptor inventory, deferred selection, switching by value and unconfiguration with readback.
+
+## High bandwidth ISO
+
+See [Handle high bandwidth isochronous microframes on USB host and responder](iso_groups.md). Runtime qualification remains NOT_RUN.

@@ -33,3 +33,7 @@ Inspect split result, missed, toggle and payload independently of bulk status. D
 
 
 Runtime qualification remains NOT_RUN.
+
+## High bandwidth ISO
+
+See [Handle high bandwidth isochronous microframes on USB host and responder](iso_groups.md). Runtime qualification remains NOT_RUN.

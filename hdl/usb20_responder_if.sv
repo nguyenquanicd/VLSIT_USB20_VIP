@@ -399,8 +399,70 @@ interface usb20_responder_if  (
     notify_request(q);
     if(et inside {0,2}) send_packet(2,{});
   endtask
+  // A queue entry represents one microframe, including all its transactions.
+  int unsigned iso_sent[16],iso_parts[16];
+  bit [15:0] iso_sent_last,iso_received_last;
+  logic [31:0] iso_pending[16][$];
+  longint unsigned iso_errors[16];
+  function automatic void iso_boundary(input bit drop_started);
+    for(int i=1;i<16;i++) begin
+      if(iso_sent[i] && drop_started) begin
+        if(in_queue[i].size()) void'(in_queue[i].pop_front());
+        iso_errors[i]++;
+      end
+      if(iso_parts[i]) iso_errors[i]++;
+      iso_pending[i].delete(); iso_sent[i]=0; iso_parts[i]=0;
+    end
+    iso_sent_last=0; iso_received_last=0;
+  endfunction
+
+  task automatic send_iso_group(input int unsigned ep,mps,maximum);
+    logic [31:0] chunk[$];
+    int unsigned n,total,idx;
+    idx=iso_sent[ep];
+    if(iso_sent_last[ep]) begin iso_errors[ep]++; return; end
+    if(!in_queue[ep].size()) begin
+      iso_sent_last[ep]=1; send_packet(3,{}); return;
+    end
+    n=in_queue[ep][0].data.size();
+    if(!idx) begin
+      bit bad;
+      bad=n>mps*maximum;
+      for(int j=0;j<n && !bad;j++)
+        if($isunknown(in_queue[ep][0].data[j]) || in_queue[ep][0].data[j]>255) bad=1;
+      if(bad) begin
+        iso_errors[ep]++; iso_sent_last[ep]=1;
+        void'(in_queue[ep].pop_front()); return;
+      end
+    end
+    total=n?(n+mps-1)/mps:1;
+    for(int j=idx*mps;j<(idx+1)*mps && j<n;j++) chunk.push_back(in_queue[ep][0].data[j]);
+    send_packet(link.iso_data_pid(total-idx),chunk);
+    if(idx+1==total) begin
+      void'(in_queue[ep].pop_front()); iso_sent_last[ep]=1; iso_sent[ep]=0;
+    end else iso_sent[ep]++;
+  endtask
+
+  task automatic receive_iso_group(input packet q,input int unsigned data_pid,mps,maximum,
+      input logic [31:0] payload[$]);
+    int unsigned ep,n;
+    ep=q.id; n=iso_parts[ep]+1;
+    if(iso_received_last[ep] || n>maximum || payload.size()>mps ||
+       (data_pid==15 ? (n>=maximum || payload.size()!=mps) : data_pid!=link.iso_data_pid(n))) begin
+      iso_errors[ep]++; iso_received_last[ep]=1;
+      iso_pending[ep].delete(); iso_parts[ep]=0; return;
+    end
+    foreach(payload[j]) iso_pending[ep].push_back(payload[j]);
+    if(data_pid==15) begin iso_parts[ep]=n; return; end
+    q.data=iso_pending[ep]; q.count=n; q.code=data_pid;
+    iso_pending[ep].delete(); iso_parts[ep]=0; iso_received_last[ep]=1;
+    notify_request(q);
+  endtask
+
   task automatic idle();
+
     packet stale;
+    iso_boundary(1);
     saved_token=0; frame_seen=0; translating.delete();
     foreach(port_work[i]) while(port_work[i].try_get(stale)) begin end
     control_out.delete(); class_pending=-1; translated.delete(); partial_iso.delete();
@@ -425,6 +487,7 @@ interface usb20_responder_if  (
     pid=info[0]; ep=payload[0][10:7];
     if(split_hub && high_speed && pid==8) begin split_service(payload[0]); return; end
     if(pid==5) begin
+      iso_boundary(1);
       if(split_hub && high_speed) accept_sof(payload[0][10:0]);
       else frame_number=payload[0];
       return;
@@ -446,6 +509,12 @@ interface usb20_responder_if  (
       notify_request(q);
       if(!interfaces.enabled(1,ep)) return;
       if(stalled[ep] || halt_in[ep]) begin send_packet(14,{}); return; end
+      if(ep && high_speed && iso_in[ep] && link.iso_shapes.exists({device_address[6:0],ep[3:0],1'b1})) begin
+        bit [11:0] key;
+        key={device_address[6:0],ep[3:0],1'b1};
+        send_iso_group(ep,link.iso_shapes[key].mps,link.iso_shapes[key].transactions);
+        return;
+      end
       if(ep==0) begin
         payload.delete(); n=control.size()<max_packet?control.size():max_packet;
         for(int i=0;i<n;i++) payload.push_back(control[i]);
@@ -471,6 +540,16 @@ interface usb20_responder_if  (
       end
     end else begin
       link.capture_frame(payload,info,rc);
+      if(ep && high_speed && pid==1 && iso_out[ep] && interfaces.enabled(0,ep) &&
+         link.iso_shapes.exists({device_address[6:0],ep[3:0],1'b0})) begin
+        bit [11:0] key;
+        key={device_address[6:0],ep[3:0],1'b0};
+        if(rc || !info.size() || !(info[0] inside {3,7,11,15})) begin
+          save_token(payload,info,rc);
+          receive_iso_group(q,0,link.iso_shapes[key].mps,link.iso_shapes[key].transactions,{});
+        end else receive_iso_group(q,info[0],link.iso_shapes[key].mps,link.iso_shapes[key].transactions,payload);
+        return;
+      end
       if(rc || !info.size() || !(info[0] inside {3,11})) begin
         save_token(payload,info,rc); return;
       end

@@ -321,6 +321,71 @@ endtask
 
 // Period and phase are in frames (FS) or microframes (HS). One descriptor per periodic endpoint.
 typedef usb20_service_types::periodic_ep periodic_ep;
+typedef struct packed {int unsigned mps,transactions;} iso_shape_t;
+iso_shape_t iso_shapes[bulk_key_t];
+function automatic bit configure_iso(input int unsigned addr,ep,input bit rd,
+    input int unsigned mps,transactions);
+  bulk_key_t key;
+  if(addr>127 || !ep || ep>15) return 0;
+  key={addr[6:0],ep[3:0],rd};
+  if(!mps && !transactions) begin iso_shapes.delete(key); return 1; end
+  if(!mps || mps>1024 || !transactions || transactions>3 ||
+     (transactions==2 && mps<513) || (transactions==3 && mps<683)) return 0;
+  iso_shapes[key]='{mps,transactions};
+  return 1;
+endfunction
+
+function automatic int unsigned iso_data_pid(input int unsigned number);
+  case(number)
+    1: return 3;
+    2: return 11;
+    3: return 7;
+    default: return 0;
+  endcase
+endfunction
+
+task automatic iso_service(inout periodic_ep e,input iso_shape_t shape);
+  logic [31:0] chunk[$],assembled[$],info[$];
+  int unsigned total,rc,pid;
+  e.response=0;
+  if(e.read_dir) begin
+    e.bytes.delete();
+    total=shape.transactions;
+    for(int i=0;i<total;i++) begin
+      host_packet(9,e.addr,e.ep,0,{});
+      capture_frame(chunk,info,rc);
+      if(rc || !info.size()) return;
+      pid=info[0];
+      if(!i) begin
+        case(pid)
+          3: total=1;
+          11: total=2;
+          7: total=3;
+          default: return;
+        endcase
+      end
+      if(total>shape.transactions || pid!=iso_data_pid(total-i) ||
+         chunk.size()>shape.mps || (i+1<total && chunk.size()!=shape.mps)) return;
+      foreach(chunk[j]) assembled.push_back(chunk[j]);
+      repeat(2) tick();
+    end
+    e.bytes=assembled; e.response=3;
+  end else begin
+    if(e.bytes.size()>shape.mps*shape.transactions) return;
+    foreach(e.bytes[j]) if($isunknown(e.bytes[j]) || e.bytes[j]>255) return;
+    total=e.bytes.size()?(e.bytes.size()+shape.mps-1)/shape.mps:1;
+    for(int i=0;i<total;i++) begin
+      chunk.delete();
+      for(int j=i*shape.mps;j<(i+1)*shape.mps && j<e.bytes.size();j++)
+        chunk.push_back(e.bytes[j]);
+      pid=i+1<total?15:iso_data_pid(total);
+      host_packet(1,e.addr,e.ep,0,{});
+      host_packet(pid,0,0,0,chunk);
+      e.response=pid;
+    end
+  end
+endtask
+
 task automatic periodic_visit(inout periodic_ep schedule[$],input longint unsigned frame,input int unsigned ticks_per_slot,
                               ref int unsigned ticks,input bit send_sof=1);
   int unsigned slot_number,rc;
@@ -328,8 +393,21 @@ task automatic periodic_visit(inout periodic_ep schedule[$],input longint unsign
   slot_number=high_speed?frame/8:frame;
   if(send_sof) host_packet(5,0,0,slot_number%2048,{});
   foreach(schedule[j]) begin
+    bulk_key_t key;
+    key={schedule[j].addr[6:0],schedule[j].ep[3:0],schedule[j].read_dir};
     if(!schedule[j].period) continue;
     if(frame%schedule[j].period!=schedule[j].phase) continue;
+    if(schedule[j].iso && high_speed && iso_shapes.exists(key)) begin
+      iso_shape_t shape;
+      longint unsigned cost;
+      shape=iso_shapes[key];
+      cost=shape.transactions*transaction_cost(shape.mps);
+      if(schedule[j].cost_ticks>cost) cost=schedule[j].cost_ticks;
+      if(ticks+cost>ticks_per_slot) begin schedule[j].missed++; continue; end
+      iso_service(schedule[j],shape);
+      if(!schedule[j].response) schedule[j].missed++;
+      continue;
+    end
     if(64'(ticks)+(schedule[j].cost_ticks?schedule[j].cost_ticks:
           transaction_cost(schedule[j].read_dir?(high_speed?1024:1023):schedule[j].bytes.size()))
           >ticks_per_slot) begin schedule[j].missed++; continue; end

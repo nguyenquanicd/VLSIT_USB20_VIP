@@ -119,3 +119,7 @@ See [Schedule direct periodic and bulk USB traffic in one host calendar](spec/mi
 ## Hub and direct calendar
 
 See [Schedule hub splits and direct USB transfers on a shared microframe clock](spec/hub_calendar.md). Runtime qualification remains NOT_RUN.
+
+## High bandwidth ISO
+
+See [Handle high bandwidth isochronous microframes on USB host and responder](spec/iso_groups.md). Runtime qualification remains NOT_RUN.
