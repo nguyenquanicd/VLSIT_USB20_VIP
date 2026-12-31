@@ -60,3 +60,7 @@ See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-spec
 ## Alternate settings
 
 See [interface selection](interfaces.md) for GET_INTERFACE, SET_INTERFACE and descriptor-based endpoint routing.
+
+## Endpoint queue limits and retries
+
+See [token recovery and bounded IN admission](token_recovery.md) for missing handshakes, duplicate data and endpoint counters.

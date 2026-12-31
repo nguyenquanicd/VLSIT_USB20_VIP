@@ -57,13 +57,40 @@ interface usb20_responder_if  (
   int pending_configuration,pending_halt;
   bit pending_direction,pending_set;
   // Zero capacity selects the original observation-only OUT sink.
-  int unsigned out_capacity[16];
+  int unsigned out_capacity[16],in_capacity[16];
+  longint unsigned missed_ack[16],duplicate_out[16],admission_failures[16];
+  longint unsigned recovered_tokens;
+  bit saved_token;
+  logic [31:0] saved_pid,saved_word;
+
+  function automatic bit has_in_space(input int unsigned ep,input longint unsigned n);
+    if(!ep || ep>15) return 0;
+    if(!in_capacity[ep]) return 1;
+    if(in_queue[ep].size()>in_capacity[ep]) return 0;
+    return n<=in_capacity[ep]-in_queue[ep].size();
+  endfunction
+
+  function automatic bit try_post_in(input packet response);
+    packet copy;
+    if(response==null) return 0;
+    if(!response.id || response.id>15) return 0;
+    if(!has_in_space(response.id,1)) begin
+      admission_failures[response.id]++; return 0;
+    end
+    copy=new response;
+    in_queue[copy.id].push_back(copy);
+    return 1;
+  endfunction
   packet out_queue[16][$];
   function automatic bit post_bulk_in(input int unsigned ep,mps,
       input logic [31:0] bytes[$],input bit append_zlp=0);
     packet part;
+    longint unsigned needed;
     if(!ep || ep>15 || iso_in[ep] || (high_speed?mps!=512:!(mps inside {8,16,32,64}))) return 0;
     foreach(bytes[i]) if($isunknown(bytes[i]) || bytes[i]>255) return 0;
+    needed=(64'(bytes.size())+mps-1)/mps;
+    if(!bytes.size() || (append_zlp && bytes.size()%mps==0)) needed++;
+    if(!has_in_space(ep,needed)) begin admission_failures[ep]++; return 0; end
     foreach(bytes[i]) begin
       if(i%mps==0) begin part=new(); part.id=ep; end
       part.data.push_back(bytes[i]); part.count++;
@@ -111,7 +138,10 @@ interface usb20_responder_if  (
       update_types();
       in_toggle &= ~changed[31:16]; halt_in &= ~changed[31:16];
       out_toggle &= ~changed[15:0]; halt_out &= ~changed[15:0];
-      for(int i=1;i<16;i++) if(changed[16+i]) in_queue[i].delete();
+      for(int i=1;i<16;i++) begin
+        if(changed[16+i]) in_queue[i].delete();
+        if(changed[i]) out_queue[i].delete();
+      end
     end
     if(pending_halt>=0) begin
       if(pending_direction) begin
@@ -233,6 +263,45 @@ interface usb20_responder_if  (
     if(last) void'(translated[route].pop_front());
     send_packet(last?3:15,segment);
   endtask
+  // A missing DATA or handshake can leave the next transaction's token
+  // in the receive slot. Preserve only a fully decoded token with good CRC.
+  function automatic void save_token(input logic [31:0] words[$],info[$],input int unsigned rc);
+    if(rc || words.size()!=1 || !info.size()) return;
+    if(!(info[0] inside {1,4,5,8,9,13})) return;
+    saved_word=words[0]; saved_pid=info[0]; saved_token=1;
+    recovered_tokens++;
+  endfunction
+
+  task automatic receive_ack(output bit accepted);
+    logic [31:0] words[$],info[$];
+    logic [1:0] idle_level;
+    int unsigned rc;
+    bit started,done;
+    idle_level=high_speed?2'b00:2'b10;
+    accepted=0; rc=1;
+    // The ACK deadline limits waiting for SOP. Once a frame starts the
+    // packet engine's own watchdog bounds completion, including a new SOF.
+    fork begin
+      fork
+        begin link.capture_frame(words,info,rc); done=1; end
+        begin
+          wait({dp_in,dm_in}===idle_level);
+          wait({dp_in,dm_in}!==idle_level);
+          started=1;
+          wait(done);
+        end
+        begin
+          repeat(host_ack_timeout) link.tick();
+          if(started) wait(done);
+        end
+      join_any
+      disable fork;
+    end join
+    if(!done) return;
+    accepted=!rc && info.size() && info[0]==2;
+    if(!accepted) save_token(words,info,rc);
+  endtask
+
   task automatic split_service(input logic [18:0] token);
     packet q,r;
     int route,ep,addr,port_no,et,pid,rc,n;
@@ -241,7 +310,9 @@ interface usb20_responder_if  (
     if(token[6:0]!=hub_address || token[14:8]==0) return;
     port_no=token[14:8]; complete=token[7]; et=token[18:17];
     link.capture_frame(bytes,info,rc);
-    if(rc || !bytes.size() || !info.size() || !(info[0] inside {1,9,13})) return;
+    if(rc || !bytes.size() || !info.size() || !(info[0] inside {1,9,13})) begin
+      save_token(bytes,info,rc); return;
+    end
     pid=info[0]; rd=pid==9; addr=bytes[0][6:0]; ep=bytes[0][10:7];
     route=route_key(port_no,addr,ep,rd);
     if(complete) begin
@@ -269,7 +340,9 @@ interface usb20_responder_if  (
     q.side.push_back(pid);
     if(!rd) begin
       link.capture_frame(bytes,info,rc);
-      if(rc || !info.size() || !(info[0] inside {3,11})) return;
+      if(rc || !info.size() || !(info[0] inside {3,11})) begin
+        save_token(bytes,info,rc); return;
+      end
       q.side.push_back(info[0]); q.data=bytes;
       if(et==1) begin
         bit streaming;
@@ -328,7 +401,7 @@ interface usb20_responder_if  (
   endtask
   task automatic idle();
     packet stale;
-    frame_seen=0; translating.delete();
+    saved_token=0; frame_seen=0; translating.delete();
     foreach(port_work[i]) while(port_work[i].try_get(stale)) begin end
     control_out.delete(); class_pending=-1; translated.delete(); partial_iso.delete();
     pending_interface=-1; interfaces.configure(0); update_types();
@@ -344,7 +417,10 @@ interface usb20_responder_if  (
     logic [31:0] payload[$],info[$];
     int unsigned rc,ep,pid;
     link.high_speed=high_speed;
-    link.capture_frame(payload,info,rc);
+    if(saved_token) begin
+      saved_token=0; rc=0;
+      payload.push_back(saved_word); info.push_back(saved_pid);
+    end else link.capture_frame(payload,info,rc);
     if(rc || !info.size() || !payload.size()) return;
     pid=info[0]; ep=payload[0][10:7];
     if(split_hub && high_speed && pid==8) begin split_service(payload[0]); return; end
@@ -366,6 +442,7 @@ interface usb20_responder_if  (
     q=new(); q.id=ep; q.meta=pid; q.write=pid!=9;
     if(pid==9) begin
       int n;
+      bit accepted;
       notify_request(q);
       if(!interfaces.enabled(1,ep)) return;
       if(stalled[ep] || halt_in[ep]) begin send_packet(14,{}); return; end
@@ -383,13 +460,9 @@ interface usb20_responder_if  (
         send_packet(3,payload); void'(in_queue[ep].pop_front()); return;
       end
       send_packet(in_toggle[ep]?11:3,payload);
-      rc=1;
-      fork
-        link.capture_frame(payload,info,rc);
-        repeat(host_ack_timeout) link.tick();
-      join_any
-      disable fork;
-      if(!rc && info.size() && info[0]==2) begin
+      receive_ack(accepted);
+      if(!accepted) missed_ack[ep]++;
+      else begin
         in_toggle[ep]=!in_toggle[ep];
         if(ep==0) begin
           repeat(n) void'(control.pop_front());
@@ -398,7 +471,9 @@ interface usb20_responder_if  (
       end
     end else begin
       link.capture_frame(payload,info,rc);
-      if(rc || !info.size() || !(info[0] inside {3,11})) return;
+      if(rc || !info.size() || !(info[0] inside {3,11})) begin
+        save_token(payload,info,rc); return;
+      end
       if(!interfaces.enabled(0,ep)) return;
       if(ep!=0 && iso_out[ep] && pid==1) begin
         q.data=payload; notify_request(q); return;
@@ -462,7 +537,9 @@ interface usb20_responder_if  (
         endcase
       end else begin
         if(stalled[ep] || halt_out[ep]) begin send_packet(14,{}); return; end
-        if(info[0]!=(out_toggle[ep]?11:3)) begin send_packet(2,{}); return; end
+        if(info[0]!=(out_toggle[ep]?11:3)) begin
+          duplicate_out[ep]++; send_packet(2,{}); return;
+        end
         if(ep && (ping_busy[ep] || full_out(ep))) begin send_packet(10,{}); return; end
         if(!ep && class_pending>=0) begin
           class_data(payload);

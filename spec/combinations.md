@@ -32,3 +32,7 @@ See [enumeration](enumeration.md) for descriptor inventory, deferred selection, 
 ## Split reservation planning
 
 Use [plan_splits](split_planning.md) to place fixed and movable routes before running split_calendar.
+
+## Endpoint queue limits and retries
+
+See [token recovery and bounded IN admission](token_recovery.md) for missing handshakes, duplicate data and endpoint counters.

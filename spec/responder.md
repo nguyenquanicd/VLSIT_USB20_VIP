@@ -83,3 +83,7 @@ See [interface selection](interfaces.md) for GET_INTERFACE, SET_INTERFACE and de
 ## Configuration discovery
 
 See [enumeration](enumeration.md) for descriptor inventory, deferred selection, switching by value and unconfiguration with readback.
+
+## Endpoint queue limits and retries
+
+See [token recovery and bounded IN admission](token_recovery.md) for missing handshakes, duplicate data and endpoint counters.

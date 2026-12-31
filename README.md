@@ -103,3 +103,7 @@ Use [plan_splits](spec/split_planning.md) to place fixed and movable routes befo
 ## Base pin checks
 
 See the [property inventory](spec/pin_checks.md) for strict_pins configuration, signal assumptions and runtime status.
+
+## Endpoint queue limits and retries
+
+See [token recovery and bounded IN admission](spec/token_recovery.md) for missing handshakes, duplicate data and endpoint counters.
