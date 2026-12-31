@@ -11,7 +11,7 @@ A high-speed `usb20_responder_if` in `split_hub` mode handles hub port class req
  
 Ports resume SOF or low-speed keep-alive forwarding when the EOP has ended. The upstream host supplies SOFs throughout recovery. New translated data traffic on the resumed port is held off for 10 ms after EOP. Other attached ports continue independently. Shared reset aborts signaling and clears pending work and suspend status.
 
-The port also accepts device-initiated wake while the hub is active and reports completion through the optional hub status endpoint. Port reset and disable have separate hub requests. Attach and detach detection can be enabled per port. Upstream wake when the hub itself is suspended and power switching remain separate scope items. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.7, 11.5.1 and 11.24.2.
+The port also accepts device-initiated wake while the hub is active and reports completion through the optional hub status endpoint. Port reset and disable have separate hub requests. Attach and detach detection can be enabled per port. Global suspend and upstream wake use the optional hub-wide resume path. Port power switching is configured separately. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.7, 11.5.1 and 11.24.2.
 
 ~~~systemverilog
 
@@ -85,3 +85,7 @@ See [Implement USB hub downstream reset and port disable](hub_port_reset.md). Ru
 ## Downstream hot plug and speed detection
 
 See [Detect USB hub port attachment and speed](hub_hot_plug.md). Runtime qualification remains NOT_RUN.
+
+## Global hub resume and downstream wake
+
+See [Propagate USB hub global resume and downstream wake](hub_global_resume.md). Runtime qualification remains NOT_RUN.

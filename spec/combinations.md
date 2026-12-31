@@ -96,3 +96,7 @@ See [Model USB hub port power groups and overcurrent status](hub_port_power.md).
 ## Transaction translator recovery
 
 See [Implement USB hub transaction translator recovery](hub_tt_recovery.md). Runtime qualification remains NOT_RUN.
+
+## Global hub resume and downstream wake
+
+See [Propagate USB hub global resume and downstream wake](hub_global_resume.md). Runtime qualification remains NOT_RUN.

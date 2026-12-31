@@ -45,3 +45,7 @@ Runtime qualification remains NOT_RUN.
 ## High-speed remote wakeup
 
 See [Support device initiated remote wakeup on direct USB High-speed links](hs_remote_wakeup.md). Runtime qualification remains NOT_RUN.
+
+## Global hub resume and downstream wake
+
+See [Propagate USB hub global resume and downstream wake](hub_global_resume.md). Runtime qualification remains NOT_RUN.

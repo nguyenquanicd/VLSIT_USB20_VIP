@@ -52,3 +52,7 @@ Runtime qualification remains NOT_RUN.
 ## Downstream selective suspend and host resume
 
 See [Implement USB hub selective suspend and host resume](hub_port_suspend.md). Runtime qualification remains NOT_RUN.
+
+## Global hub resume and downstream wake
+
+See [Propagate USB hub global resume and downstream wake](hub_global_resume.md). Runtime qualification remains NOT_RUN.

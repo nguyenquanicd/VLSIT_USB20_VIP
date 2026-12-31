@@ -298,7 +298,7 @@ interface usb20_responder_if  (
   endfunction
 
   function automatic bit port_routes_paused(input int port_no);
-    return !port_powered[port_no] || port_suspended[port_no] || port_resetting[port_no] ||
+    return hub_global_suspended() || !port_powered[port_no] || port_suspended[port_no] || port_resetting[port_no] ||
            port_disabled[port_no] || $time<recovery_until[port_no];
   endfunction
 
@@ -1233,6 +1233,14 @@ interface usb20_responder_if  (
   end
 
   bit hs_suspend_enable,hs_suspended,hs_resume_pending,hs_seen_j;
+  bit hub_global_resume_enable;
+  bit hub_global_k;
+  bit [127:1] hub_global_targets;
+  int unsigned hub_wake_origin;
+
+  function automatic bit hub_global_suspended();
+    return split_hub && high_speed && hub_global_resume_enable && hs_suspended;
+  endfunction
   wire hs_full_speed_term=hs_suspended && !hs_resume_pending;
   bit hs_wakeup_busy,hs_has_suspend_j;
   longint unsigned hs_suspends=0,hs_resumes=0,hs_wakeup_signals=0;
@@ -1244,6 +1252,7 @@ interface usb20_responder_if  (
     line_state={dp_in,dm_in};
     if(rst_n!==1 || !hs_suspend_enable || !high_speed) begin
       hs_suspended=0; hs_resume_pending=0; hs_seen_j=0;
+      hub_global_k=0; hub_global_targets='0; hub_wake_origin=0;
       hs_last_line='x; hs_line_since=$realtime; hs_idle_since=$realtime;
       hs_has_suspend_j=0;
       if(rst_n!==1) begin hs_suspends=0; hs_resumes=0; hs_wakeup_signals=0; end
@@ -1255,12 +1264,27 @@ interface usb20_responder_if  (
         if(line_state===2'b10) hs_has_suspend_j=1;
         hs_resume_pending=hs_last_line===2'b01 && line_state===2'b00 &&
                           hs_seen_j && $realtime-hs_line_since>=20ms;
-        if(line_state===2'b01) hs_seen_j=hs_last_line===2'b10;
-        else hs_seen_j=0;
+        if(line_state===2'b01) begin
+          hs_seen_j=hs_last_line===2'b10;
+          if(hub_global_suspended() && hs_seen_j) begin
+            hub_global_targets='0;
+            foreach(port_work[port_no])
+              if(port_connected[port_no] && !port_disabled[port_no] &&
+                 !port_resetting[port_no] && !port_resuming[port_no] &&
+                 (!port_suspended[port_no] || port_no==hub_wake_origin))
+                hub_global_targets[port_no]=1;
+            hub_global_k=1;
+          end
+        end else begin
+          hs_seen_j=0;
+          hub_global_k=0;
+          if(!hs_resume_pending) hub_wake_origin=0;
+        end
       end
       hs_last_line=line_state; hs_line_since=$realtime;
     end else if(!hs_suspended && line_state===2'b00 && $realtime-hs_line_since>=3ms) begin
       hs_suspended=1; hs_suspends++; hs_seen_j=0;
+      hub_global_k=0; hub_global_targets='0; hub_wake_origin=0;
       hs_has_suspend_j=0; hs_idle_since=hs_line_since;
     end else if(hs_resume_pending && line_state===2'b00 && $realtime-hs_line_since>=1334ns) begin
       hs_suspended=0; hs_resume_pending=0; hs_resumes++; hs_line_since=$realtime;
@@ -1312,6 +1336,15 @@ interface usb20_responder_if  (
     link.oe=0; hs_wakeup_busy=0;
     if(done && rst_n===1) begin hs_wakeup_signals++; status=0; end
     else status=4;
+  endtask
+
+  task automatic relay_hub_wake(input int unsigned port_no);
+    int unsigned status;
+    if(!hub_global_suspended() || hub_global_k || hub_wake_origin ||
+       !remote_wakeup_enabled || port_disabled[port_no] || port_resuming[port_no]) return;
+    hub_wake_origin=port_no;
+    hs_request_remote_wakeup(2ms,status);
+    if(status) hub_wake_origin=0;
   endtask
 
   task automatic serve_awake();
@@ -1478,21 +1511,53 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
     hub.port_resuming[PORT_NO]=0;
   endtask
 
-  wire remote_wake_k=hub.split_hub && hub.high_speed && !hub.hs_suspended &&
-                     hub.port_suspended[PORT_NO] && !hub.port_resuming[PORT_NO] &&
+  wire global_suspend=hub.split_hub && hub.high_speed &&
+                      hub.hub_global_resume_enable && hub.hs_suspended;
+  wire global_resume_k=hub.hub_global_k && hub.hub_global_targets[PORT_NO];
+  wire remote_wake_k=hub.split_hub && hub.high_speed && hub.port_connected[PORT_NO] &&
+                     !hub.port_disabled[PORT_NO] && !hub.port_resuming[PORT_NO] &&
+                     (global_suspend?!hub.hub_global_k:
+                      (!hub.hs_suspended && hub.port_suspended[PORT_NO])) &&
                      bus.oe===1'b0 && {bus.dp_in,bus.dm_in}===2'b01;
 
+  task automatic reflect_global_resume();
+    realtime started,remaining;
+    bit selective_origin;
+    started=$realtime;
+    selective_origin=hub.port_suspended[PORT_NO];
+    bus.dp_out=0; bus.dm_out=1; bus.oe=1;
+    wait(!global_resume_k);
+    if(hub.hs_resume_pending) begin
+      remaining=20ms-($realtime-started);
+      if(remaining>0.0) #(remaining);
+      bus.tick();
+      bus.dp_out=0; bus.dm_out=0;
+      repeat(low_speed?2:16) bus.tick();
+      bus.dp_out=1; bus.dm_out=0;
+      repeat(low_speed?1:8) bus.tick();
+      bus.oe=0;
+      hub.recovery_until[PORT_NO]=$time+10ms;
+      if(selective_origin) begin
+        hub.port_suspended[PORT_NO]=0;
+        hub.port_suspend_change[PORT_NO]=1;
+      end
+    end else bus.idle();
+  endtask
+
   task automatic detect_port_wake();
+    bit qualified;
     forever begin
       wait(remote_wake_k);
+      qualified=0;
       fork
-        begin
-          #2500ns;
-          if(remote_wake_k) hub.queue_port_resume(PORT_NO);
-        end
+        begin #2500ns; qualified=remote_wake_k; end
         wait(!remote_wake_k);
       join_any
       disable fork;
+      if(qualified) begin
+        if(global_suspend) hub.relay_hub_wake(PORT_NO);
+        else hub.queue_port_resume(PORT_NO);
+      end
       wait(!remote_wake_k);
     end
   endtask
@@ -1599,20 +1664,39 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
   endtask
 
   task automatic run_port();
+    packet canceled;
     forever begin
-      wait(hub.port_resetting[PORT_NO] || !hub.port_disabled[PORT_NO]);
+      wait(hub.port_resetting[PORT_NO] ||
+           (!hub.port_disabled[PORT_NO] &&
+            (global_resume_k || !global_suspend || hub.port_resuming[PORT_NO])));
       if(hub.port_resetting[PORT_NO]) begin
         fork
           drive_port_reset();
           wait(!hub.port_resetting[PORT_NO]);
         join_any
         disable fork;
-      end else begin
+      end else if(global_resume_k) begin
         fork
-          forward_port();
+          reflect_global_resume();
           wait(hub.port_disabled[PORT_NO]);
         join_any
         disable fork;
+      end else begin
+        fork
+          forward_port();
+          wait(hub.port_disabled[PORT_NO] ||
+               (global_suspend && !hub.port_resuming[PORT_NO]));
+        join_any
+        disable fork;
+        if(hub.tt_active.exists(PORT_NO)) begin
+          canceled=hub.tt_active[PORT_NO];
+          if(!canceled.cancelled) begin
+            hub.cancel_tt_packet(canceled);
+            hub.translating.delete(canceled.id);
+            hub.translated.delete(canceled.id);
+            hub.partial_iso.delete(canceled.id);
+          end
+        end
       end
       hub.tt_wire_busy[PORT_NO]=0;
       hub.tt_active.delete(PORT_NO);
