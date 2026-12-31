@@ -50,9 +50,10 @@ interface usb20_responder_if  (
   bit [6:0] hub_address=1;
   assign link.dp_in=dp_in;
   assign link.dm_in=dm_in;
-  assign dp_out=link.dp_out;
-  assign dm_out=link.dm_out;
-  assign oe=link.oe;
+  bit fs_eof_eop_oe,fs_eof_eop_j;
+  assign dp_out=fs_eof_eop_oe?fs_eof_eop_j:link.dp_out;
+  assign dm_out=fs_eof_eop_oe?1'b0:link.dm_out;
+  assign oe=link.oe || fs_eof_eop_oe;
   packet descriptors[int],in_queue[16][$];
   logic [31:0] control[$];
   localparam int HUB_DESCRIPTOR_KEY=16'h2900;
@@ -284,12 +285,16 @@ interface usb20_responder_if  (
   int pending_port;
   bit [127:1] port_low_speed, port_suspended, port_resuming, port_suspend_change;
   bit [127:1] port_high_speed;
-  wire [127:1] port_hs_present,port_hs_nonidle;
-  localparam realtime HS_BIT_INTERVAL=1us/480.0;
-  realtime hs_previous_sof,hs_microframe_period;
-  bit hs_sof_seen,hs_microframe_locked,hs_return_cutoff;
-  longint unsigned hs_sof_serial;
-  longint unsigned hs_babble_events[128];
+  wire [127:1] port_hs_present,port_repeater_nonidle;
+  wire [127:1] repeater_request,repeater_return_driving;
+  bit [127:1] repeater_blocked;
+  int unsigned repeater_owner;
+  longint unsigned repeater_collisions[128];
+  localparam realtime HS_BIT_INTERVAL=1us/480.0,FS_BIT_INTERVAL=1us/12.0;
+  realtime repeater_previous_sof,repeater_frame_period;
+  bit repeater_sof_seen,repeater_timer_locked,repeater_return_cutoff,repeater_timing_hs;
+  longint unsigned repeater_sof_serial;
+  longint unsigned hs_babble_events[128],fs_babble_events[128];
   bit [127:1] port_resetting,port_disabled,port_reset_change,port_enable_change;
   bit [127:1] port_detect_connection,port_connected,port_connection_change;
   time recovery_until[128];
@@ -734,21 +739,24 @@ interface usb20_responder_if  (
 
   bit frame_seen;
   longint unsigned sof_generation;
-  function automatic void record_hs_sof(input realtime sop);
-    realtime period;
-    period=sop-hs_previous_sof;
-    hs_microframe_locked=hs_sof_seen && period>=59904*HS_BIT_INTERVAL &&
-                         period<=60096*HS_BIT_INTERVAL;
-    if(hs_microframe_locked) hs_microframe_period=period;
-    hs_previous_sof=sop;
-    hs_sof_seen=1;
-    hs_return_cutoff=0;
-    hs_sof_serial++;
+  function automatic void record_repeater_sof(input realtime sop);
+    realtime period,minimum,maximum;
+    period=sop-repeater_previous_sof;
+    minimum=high_speed?59904*HS_BIT_INTERVAL:11958*FS_BIT_INTERVAL;
+    maximum=high_speed?60096*HS_BIT_INTERVAL:12042*FS_BIT_INTERVAL;
+    repeater_timer_locked=repeater_sof_seen && repeater_timing_hs==high_speed &&
+                          period>=minimum && period<=maximum;
+    repeater_timing_hs=high_speed;
+    if(repeater_timer_locked) repeater_frame_period=period;
+    repeater_previous_sof=sop;
+    repeater_sof_seen=1;
+    repeater_return_cutoff=0;
+    repeater_sof_serial++;
   endfunction
 
   task automatic accept_sof(input bit [10:0] frame,input realtime sop);
     packet marker;
-    if(high_speed) record_hs_sof(sop);
+    record_repeater_sof(sop);
     if(frame_seen && frame_number==frame) return;
     frame_seen=1; frame_number=frame; sof_generation++;
     foreach(port_work[port_no]) begin
@@ -1002,9 +1010,13 @@ interface usb20_responder_if  (
     packet stale;
     iso_boundary(1);
     saved_token=0; frame_seen=0; translating.delete();
-    hs_sof_seen=0; hs_microframe_locked=0; hs_return_cutoff=0;
+    repeater_sof_seen=0; repeater_timer_locked=0; repeater_return_cutoff=0;
     fs_pre_active=0; fs_pre_payload=0;
-    foreach(hs_babble_events[i]) hs_babble_events[i]=0;
+    fs_eof_eop_oe=0; fs_eof_eop_j=0;
+    foreach(hs_babble_events[i]) begin
+      hs_babble_events[i]=0;
+      fs_babble_events[i]=0;
+    end
     tt_stopped='0; tt_wire_busy='0; tt_active.delete(); tt_held.delete();
     pending_port_action=PORT_ACTION_NONE;
     hub_status_packet.delete();
@@ -1293,6 +1305,9 @@ interface usb20_responder_if  (
       fs_last_line=line_state; fs_line_since=$realtime;
     end else if(!fs_suspended && line_state===2'b10 && $realtime-fs_line_since>=3ms) begin
       fs_suspended=1; fs_suspends++; fs_qualified_k=0;
+      if(fs_repeater_enable) begin
+        repeater_sof_seen=0; repeater_timer_locked=0; repeater_return_cutoff=0;
+      end
     end
   end
 
@@ -1349,7 +1364,7 @@ interface usb20_responder_if  (
       hs_last_line=line_state; hs_line_since=$realtime;
     end else if(!hs_suspended && line_state===2'b00 && $realtime-hs_line_since>=3ms) begin
       hs_suspended=1; hs_suspends++; hs_seen_j=0;
-      hs_sof_seen=0; hs_microframe_locked=0; hs_return_cutoff=0;
+      repeater_sof_seen=0; repeater_timer_locked=0; repeater_return_cutoff=0;
       hub_global_k=0; hub_global_targets='0; hub_wake_origin=0;
       hs_has_suspend_j=0; hs_idle_since=hs_line_since;
     end else if(hs_resume_pending && line_state===2'b00 && $realtime-hs_line_since>=1334ns) begin
@@ -1413,39 +1428,79 @@ interface usb20_responder_if  (
     if(status) hub_wake_origin=0;
   endtask
 
-  function automatic void isolate_hs_babbler(input int port_no);
+  always @(repeater_request or repeater_return_cutoff or negedge rst_n) begin
+    if(rst_n!==1) begin
+      repeater_owner=0;
+      repeater_blocked='0;
+      foreach(repeater_collisions[i]) repeater_collisions[i]=0;
+    end else begin
+      for(int i=1;i<=127;i++)
+        if(repeater_request[i]!==1'b1) repeater_blocked[i]=0;
+      if(repeater_owner && repeater_request[repeater_owner]!==1'b1)
+        repeater_owner=0;
+      if(repeater_return_cutoff) repeater_owner=0;
+      for(int i=1;i<=127;i++) begin
+        if(repeater_request[i]!==1'b1 || repeater_blocked[i]) continue;
+        if(repeater_return_cutoff) repeater_blocked[i]=1;
+        else if(!repeater_owner) repeater_owner=i;
+        else if(repeater_owner!=i) begin
+          repeater_blocked[i]=1;
+          repeater_collisions[i]++;
+        end
+      end
+    end
+  end
+
+  function automatic void isolate_babbler(input int port_no,input bit hs_frame);
     port_disabled[port_no]=1;
     port_enable_change[port_no]=1;
     port_suspended[port_no]=0;
     port_resuming[port_no]=0;
     recovery_until[port_no]=0;
-    hs_babble_events[port_no]++;
+    if(hs_frame) hs_babble_events[port_no]++;
+    else fs_babble_events[port_no]++;
     discard_port_work(port_no);
   endfunction
 
-  task automatic guard_hs_microframe();
+  task automatic guard_repeater_frame();
     realtime eof1,eof2,delay_time;
     longint unsigned serial;
+    bit hs_frame,require_eop;
     forever begin
-      wait(hs_microframe_locked);
-      serial=hs_sof_serial;
-      eof1=hs_previous_sof+hs_microframe_period-560*HS_BIT_INTERVAL;
-      eof2=hs_previous_sof+hs_microframe_period-64*HS_BIT_INTERVAL;
+      wait(repeater_timer_locked);
+      serial=repeater_sof_serial;
+      hs_frame=repeater_timing_hs;
+      eof1=repeater_previous_sof+repeater_frame_period-
+           (hs_frame?560*HS_BIT_INTERVAL:32*FS_BIT_INTERVAL);
+      eof2=repeater_previous_sof+repeater_frame_period-
+           (hs_frame?64*HS_BIT_INTERVAL:10*FS_BIT_INTERVAL);
       fork
         begin
           delay_time=eof1-$realtime;
           if(delay_time>0.0) #(delay_time);
-          if(hs_microframe_locked && serial==hs_sof_serial) hs_return_cutoff=1;
+          if(repeater_timer_locked && serial==repeater_sof_serial) begin
+            require_eop=!hs_frame &&
+                (|(repeater_return_driving & port_repeater_nonidle))===1'b1;
+            repeater_return_cutoff=1;
+            if(require_eop) begin
+              fs_eof_eop_j=0; fs_eof_eop_oe=1;
+              #(2*FS_BIT_INTERVAL);
+              fs_eof_eop_j=1;
+              #(FS_BIT_INTERVAL);
+              fs_eof_eop_oe=0;
+            end
+          end
           delay_time=eof2-$realtime;
           if(delay_time>0.0) #(delay_time);
-          if(hs_microframe_locked && serial==hs_sof_serial)
+          if(repeater_timer_locked && serial==repeater_sof_serial)
             foreach(port_work[i])
-              if(port_hs_nonidle[i]===1'b1) isolate_hs_babbler(i);
+              if(port_repeater_nonidle[i]===1'b1) isolate_babbler(i,hs_frame);
         end
-        wait(!hs_microframe_locked || hs_sof_serial!=serial);
+        wait(!repeater_timer_locked || repeater_sof_serial!=serial);
       join_any
       disable fork;
-      wait(!hs_microframe_locked || hs_sof_serial!=serial);
+      fs_eof_eop_oe=0;
+      wait(!repeater_timer_locked || repeater_sof_serial!=serial);
     end
   endtask
 
@@ -1555,7 +1610,7 @@ interface usb20_responder_if  (
       wait(rst_n===1);
       fork
         serve_awake();
-        guard_hs_microframe();
+        guard_repeater_frame();
         wait(rst_n!==1 || (fs_bus_reset_active && !hs_chirp_enable));
         detect_chirp_reset(negotiated_reset);
       join_any
@@ -1964,13 +2019,16 @@ module usb20_hs_hub_port #(
       port_controller(hub,fs_bit_clk,device_dp,device_dm,port_dp,port_dm,port_oe);
 
   assign hub.port_hs_present[PORT_NO]=device_present;
-  assign hub.port_hs_nonidle[PORT_NO]=native_enabled && !port_oe &&
+  assign hub.port_repeater_nonidle[PORT_NO]=native_enabled && !port_oe &&
       device_oe===1'b1 && {device_dp,device_dm}!==2'b00;
   assign reset_probe=port_controller.bus.hs_reset_probe;
   assign down_oe=port_oe || forward_native;
   assign down_dp=port_oe?port_dp:upstream_dp;
   assign down_dm=port_oe?port_dm:upstream_dm;
-  assign return_oe=native_enabled && !hub.hs_return_cutoff && !port_oe && device_oe===1'b1 &&
+  assign hub.repeater_request[PORT_NO]=native_enabled && !port_oe && device_oe===1'b1;
+  assign hub.repeater_return_driving[PORT_NO]=return_oe;
+  assign return_oe=hub.repeater_owner==PORT_NO && !hub.repeater_return_cutoff &&
+                   hub.repeater_request[PORT_NO] &&
                    upstream_oe===1'b0 && hub.oe===1'b0;
   assign return_dp=device_dp;
   assign return_dm=device_dm;
@@ -2002,7 +2060,31 @@ module usb20_fs_hub_port #(
   assign down_oe=port_oe || forward_host;
   assign down_dp=port_oe?port_dp:low_speed?forward_dm:forward_dp;
   assign down_dm=port_oe?port_dm:low_speed?forward_dp:forward_dm;
-  assign return_oe=enabled && !port_oe && device_oe===1'b1 &&
+  assign hub.repeater_request[PORT_NO]=enabled && !port_oe && !hub.fs_suspended &&
+      device_oe===1'b1;
+  assign hub.repeater_return_driving[PORT_NO]=return_oe;
+  wire [1:0] device_line={device_dp,device_dm};
+  wire [1:0] device_idle=low_speed?2'b01:2'b10;
+  logic [1:0] last_device_line;
+  bit downstream_eop_complete;
+  realtime downstream_se0_since;
+  always @(device_line or device_idle or device_oe or negedge hub.rst_n) begin
+    if(hub.rst_n!==1 || device_oe!==1'b1) begin
+      last_device_line=device_idle;
+      downstream_eop_complete=0;
+    end else begin
+      if(device_line===2'b00 && last_device_line!==2'b00)
+        downstream_se0_since=$realtime;
+      if(device_line===device_idle && last_device_line===2'b00)
+        downstream_eop_complete=$realtime-downstream_se0_since>=80ns;
+      else if(device_line!==device_idle) downstream_eop_complete=0;
+      last_device_line=device_line;
+    end
+  end
+  assign hub.port_repeater_nonidle[PORT_NO]=hub.repeater_request[PORT_NO] &&
+      !downstream_eop_complete;
+  assign return_oe=hub.repeater_owner==PORT_NO && !hub.repeater_return_cutoff &&
+                   hub.repeater_request[PORT_NO] &&
                    upstream_oe===1'b0 && hub.oe===1'b0 && !hub.fs_suspended;
   assign return_dp=low_speed?device_dm:device_dp;
   assign return_dm=low_speed?device_dp:device_dm;

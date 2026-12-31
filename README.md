@@ -187,3 +187,7 @@ See [Isolate USB high-speed hub babble at microframe EOF](spec/hub_hs_babble.md)
 ## Full-speed hub and low-speed PRE
 
 See [Repeat full and low speed USB traffic through a full-speed hub](spec/hub_fs_repeater.md). Runtime qualification remains NOT_RUN.
+
+## Full-speed hub EOF and repeater collisions
+
+See [Protect USB full-speed frame boundaries and block repeater collisions](spec/hub_fs_eof_collision.md). Runtime qualification remains NOT_RUN.
