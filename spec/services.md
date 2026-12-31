@@ -56,3 +56,7 @@ See [transaction translator wiring and completion handling](downstream.md).
 ## Alternate settings
 
 See [interface selection](interfaces.md) for GET_INTERFACE, SET_INTERFACE and descriptor-based endpoint routing.
+
+## Configuration discovery
+
+See [enumeration](enumeration.md) for descriptor inventory, deferred selection, switching by value and unconfiguration with readback.

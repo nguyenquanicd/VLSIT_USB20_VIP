@@ -24,3 +24,7 @@ Design reference — USB 2.0 chapters 7–9. Runtime qualification is NOT_RUN. S
 ## HID and CDC control responses plus high-speed hub translation
 
 See the [peer and monitor API](peer_modes.md). Runtime qualification is deferred.
+
+## Configuration discovery
+
+See [enumeration](enumeration.md) for descriptor inventory, deferred selection, switching by value and unconfiguration with readback.

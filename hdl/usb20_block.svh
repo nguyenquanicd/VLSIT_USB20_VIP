@@ -740,3 +740,79 @@ task automatic get_interface(input bit [6:0] addr,input byte unsigned number,
   if(!ok || data.size()!=1 || $isunknown(data[0]) || data[0]>255) return;
   setting=data[0]; status=0;
 endtask
+
+
+// Select by bConfigurationValue. Zero returns the device to Address state.
+task automatic select_configuration(input bit [6:0] addr,input byte unsigned value,
+  input int unsigned mps,output int unsigned status);
+  logic [31:0] data[$];
+  bit ok;
+  status=1;
+  if(!addr || !(mps inside {8,16,32,64}) || !interfaces.exists(addr)) return;
+  if(value && !interfaces[addr].loaded.exists(value)) return;
+  control_request(addr,{32'b0,8'b0,value,16'h0900},mps,data,ok);
+  status=2;
+  if(!ok) return;
+  control_request(addr,64'h0001_0000_0000_0880,mps,data,ok);
+  status=4;
+  if(!ok || data.size()!=1 || data[0]!=={24'b0,value}) return;
+  status=0;
+endtask
+
+// lengths and values use descriptor indices. Append only complete configurations.
+task automatic enumerate_configurations(input bit [6:0] new_addr,input int unsigned recovery_ticks,
+  input byte unsigned select_value,input bit select_first,
+  output logic [31:0] device_desc[$],descriptors[$],output int unsigned lengths[$],
+  output byte unsigned values[$],output int unsigned status);
+  usb20_service_types::interface_map staged=new();
+  logic [31:0] prefix_q[$],header[$],body_q[$];
+  bit ok;
+  int unsigned mps,n;
+  device_desc.delete(); descriptors.delete(); lengths.delete(); values.delete();
+  status=1;
+  if(!new_addr || (select_first && select_value)) return;
+  control_request(0,64'h0008_0000_0100_0680,8,prefix_q,ok);
+  status=2;
+  if(!ok) return;
+  status=3;
+  if(prefix_q.size()!=8 || prefix_q[0]!==18 || prefix_q[1]!==1) return;
+  foreach(prefix_q[i]) if($isunknown(prefix_q[i]) || prefix_q[i]>255) return;
+  mps=prefix_q[7];
+  if(!(mps inside {8,16,32,64})) return;
+  status=2;
+  control_request(0,{32'b0,9'b0,new_addr,16'h0500},mps,body_q,ok);
+  if(!ok) return;
+  reset_bulk_device(new_addr);
+  interfaces[new_addr]=new();
+  repeat(recovery_ticks) tick();
+  control_request(new_addr,64'h0012_0000_0100_0680,mps,device_desc,ok);
+  if(!ok) return;
+  status=3;
+  if(device_desc.size()!=18 || !device_desc[17]) return;
+  foreach(device_desc[i]) if($isunknown(device_desc[i]) || device_desc[i]>255) return;
+  foreach(prefix_q[i]) if(device_desc[i]!==prefix_q[i]) return;
+  for(int idx=0;idx<device_desc[17];idx++) begin
+    status=2;
+    control_request(new_addr,{32'h0009_0000,8'h02,idx[7:0],16'h0680},mps,header,ok);
+    if(!ok) return;
+    status=3;
+    if(header.size()!=9 || header[0]!==9 || header[1]!==2) return;
+    foreach(header[i]) if($isunknown(header[i]) || header[i]>255) return;
+    n=header[2]+256*header[3];
+    if(n<9 || !header[5] || staged.loaded.exists(header[5])) return;
+    status=2;
+    control_request(new_addr,{n[15:0],16'b0,8'h02,idx[7:0],16'h0680},mps,body_q,ok);
+    if(!ok) return;
+    status=3;
+    if(body_q.size()!=n) return;
+    foreach(header[i]) if(body_q[i]!==header[i]) return;
+    if(!staged.install(body_q)) return;
+    foreach(body_q[i]) descriptors.push_back(body_q[i]);
+    lengths.push_back(n);
+    values.push_back(header[5]);
+  end
+  interfaces[new_addr]=staged;
+  status=0;
+  if(select_first || select_value)
+    select_configuration(new_addr,select_first ? values[0] : select_value,mps,status);
+endtask

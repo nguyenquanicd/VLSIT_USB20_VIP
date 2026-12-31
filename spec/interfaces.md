@@ -31,3 +31,7 @@ The responder stages SET_INTERFACE until ACK of the DATA1 status packet. A super
 SET_INTERFACE resets toggle and halt state on both the old and the new endpoint sets, including a repeat selection. Host PING state resets for those OUT endpoints. The responder discards pending IN data for affected endpoints. Drain accepted OUT data before reusing the queue for a new stream. Other interfaces retain their state. Application-controlled stall injection, queue limits and PING busy flags remain under testbench control. Stop periodic work on affected endpoints before switching and schedule the new endpoints after completion.
 
 Implementation only. Functional qualification is pending.
+
+## Configuration discovery
+
+See [enumeration](enumeration.md) for descriptor inventory, deferred selection, switching by value and unconfiguration with readback.

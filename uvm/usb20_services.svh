@@ -944,3 +944,99 @@ class usb20_get_interface_cmd extends usb20_service_item;
   endtask
 endclass
 typedef usb20_service_seq #(usb20_get_interface_cmd) usb20_get_interface_seq;
+
+
+class usb20_enumerate_configurations_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_enumerate_configurations_cmd)
+  bit [6:0] p_new_addr; // input
+  int unsigned p_recovery_ticks; // input
+  byte unsigned p_select_value; // input
+  bit p_select_first; // input
+  logic [31:0] p_device_desc[$]; // output
+  logic [31:0] p_descriptors[$]; // output
+  int unsigned p_lengths[$]; // output
+  byte unsigned p_values[$]; // output
+  int unsigned p_status; // output
+  function new(string name="usb20_enumerate_configurations_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_enumerate_configurations_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_new_addr=src.p_new_addr;
+    p_recovery_ticks=src.p_recovery_ticks;
+    p_select_value=src.p_select_value;
+    p_select_first=src.p_select_first;
+    p_device_desc=src.p_device_desc;
+    p_descriptors=src.p_descriptors;
+    p_lengths=src.p_lengths;
+    p_values=src.p_values;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_enumerate_configurations_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_new_addr!==other.p_new_addr) return 0;
+    if(p_recovery_ticks!==other.p_recovery_ticks) return 0;
+    if(p_select_value!==other.p_select_value) return 0;
+    if(p_select_first!==other.p_select_first) return 0;
+    if(p_device_desc!==other.p_device_desc) return 0;
+    if(p_descriptors!==other.p_descriptors) return 0;
+    if(p_lengths!==other.p_lengths) return 0;
+    if(p_values!==other.p_values) return 0;
+    if(p_status!==other.p_status) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.enumerate_configurations(p_new_addr,
+      p_recovery_ticks,
+      p_select_value,
+      p_select_first,
+      p_device_desc,
+      p_descriptors,
+      p_lengths,
+      p_values,
+      p_status);
+    status=p_status;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_enumerate_configurations_cmd) usb20_enumerate_configurations_seq;
+
+
+class usb20_select_configuration_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_select_configuration_cmd)
+  bit [6:0] p_addr; // input
+  byte unsigned p_value; // input
+  int unsigned p_mps; // input
+  int unsigned p_status; // output
+  function new(string name="usb20_select_configuration_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_select_configuration_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_addr=src.p_addr;
+    p_value=src.p_value;
+    p_mps=src.p_mps;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_select_configuration_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_addr!==other.p_addr) return 0;
+    if(p_value!==other.p_value) return 0;
+    if(p_mps!==other.p_mps) return 0;
+    if(p_status!==other.p_status) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.select_configuration(p_addr,
+      p_value,
+      p_mps,
+      p_status);
+    status=p_status;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_select_configuration_cmd) usb20_select_configuration_seq;
