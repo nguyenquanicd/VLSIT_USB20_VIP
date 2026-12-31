@@ -99,3 +99,7 @@ See [enumeration](spec/enumeration.md) for descriptor inventory, deferred select
 ## Split reservation planning
 
 Use [plan_splits](spec/split_planning.md) to place fixed and movable routes before running split_calendar.
+
+## Base pin checks
+
+See the [property inventory](spec/pin_checks.md) for strict_pins configuration, signal assumptions and runtime status.

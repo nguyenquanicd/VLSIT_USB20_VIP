@@ -1,3 +1,8 @@
-id,kind,expression,status
-USB20_001,ASSERT,"oe |-> !$isunknown({dp_out,dm_out})",NOT_RUN
-USB20_002,COVER,"oe || !dp_in || dm_in",NOT_RUN
+id,kind,expression,status,label,disable_iff
+USB20_001,ASSERT,"oe |-> !$isunknown({dp_out,dm_out})",NOT_RUN,a_usb20_001,rst_n!==1'b1
+USB20_002,COVER,oe || !dp_in || dm_in,NOT_RUN,c_usb20_activity,rst_n!==1'b1
+C_USB20_FAULT_CONDITION,COVER,(oe),NOT_RUN,c_usb20_fault_condition,rst_n!==1'b1
+A_USB20_ENABLE,ASSERT,(1) |-> (!$isunknown(oe)),NOT_RUN,a_usb20_enable,rst_n!==1'b1 || !strict_pins
+C_USB20_ENABLE_TRIGGER,COVER,(1),NOT_RUN,c_usb20_enable_trigger,rst_n!==1'b1 || !strict_pins
+A_USB20_SE1,ASSERT,(oe) |-> (!(dp_out && dm_out)),NOT_RUN,a_usb20_se1,rst_n!==1'b1 || !strict_pins
+C_USB20_SE1_TRIGGER,COVER,(oe),NOT_RUN,c_usb20_se1_trigger,rst_n!==1'b1 || !strict_pins
