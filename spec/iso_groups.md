@@ -34,3 +34,7 @@ The example assumes address 5 is active, high speed is selected, and the watchdo
 
 
 Runtime qualification remains NOT_RUN.
+
+## High bandwidth interrupt
+
+See [Schedule high bandwidth USB interrupt traffic with persistent data toggles](interrupt_slots.md). Runtime qualification remains NOT_RUN.

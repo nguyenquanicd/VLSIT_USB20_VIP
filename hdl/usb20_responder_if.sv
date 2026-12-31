@@ -74,6 +74,14 @@ interface usb20_responder_if  (
     packet copy;
     if(response==null) return 0;
     if(!response.id || response.id>15) return 0;
+    if(high_speed && !iso_in[response.id]) begin
+      bit [11:0] key;
+      key={device_address[6:0],response.id[3:0],1'b1};
+      if(link.interrupt_shapes.exists(key)) begin
+        if(response.data.size()>link.interrupt_shapes[key].mps) return 0;
+        foreach(response.data[j]) if($isunknown(response.data[j]) || response.data[j]>255) return 0;
+      end
+    end
     if(!has_in_space(response.id,1)) begin
       admission_failures[response.id]++; return 0;
     end
@@ -478,6 +486,8 @@ interface usb20_responder_if  (
     packet q,r;
     logic [31:0] payload[$],info[$];
     int unsigned rc,ep,pid;
+    bit [11:0] interrupt_key;
+    bit periodic_out;
     link.high_speed=high_speed;
     if(saved_token) begin
       saved_token=0; rc=0;
@@ -493,8 +503,11 @@ interface usb20_responder_if  (
       return;
     end
     if(payload[0][6:0]!=device_address) return;
+    interrupt_key={device_address[6:0],ep[3:0],1'b0};
+    periodic_out=ep!=0 && high_speed && !iso_out[ep] &&
+                 link.interrupt_shapes.exists(interrupt_key);
     if(pid==4 && high_speed) begin
-      if(!interfaces.enabled(0,ep) || iso_out[ep]) return;
+      if(!interfaces.enabled(0,ep) || iso_out[ep] || periodic_out) return;
       q=new(); q.id=ep; q.meta=pid; q.write=0;
       q.code=(stalled[ep] || halt_out[ep])?14:((ping_busy[ep] || full_out(ep))?10:2);
       notify_request(q);
@@ -527,6 +540,11 @@ interface usb20_responder_if  (
       end
       if(ep!=0 && iso_in[ep]) begin
         send_packet(3,payload); void'(in_queue[ep].pop_front()); return;
+      end
+      if(ep && high_speed && link.interrupt_shapes.exists({device_address[6:0],ep[3:0],1'b1})) begin
+        bit [11:0] key;
+        key={device_address[6:0],ep[3:0],1'b1};
+        if(payload.size()>link.interrupt_shapes[key].mps) begin send_packet(10,{}); return; end
       end
       send_packet(in_toggle[ep]?11:3,payload);
       receive_ack(accepted);
@@ -616,6 +634,7 @@ interface usb20_responder_if  (
         endcase
       end else begin
         if(stalled[ep] || halt_out[ep]) begin send_packet(14,{}); return; end
+        if(periodic_out && payload.size()>link.interrupt_shapes[interrupt_key].mps) return;
         if(info[0]!=(out_toggle[ep]?11:3)) begin
           duplicate_out[ep]++; send_packet(2,{}); return;
         end
@@ -631,7 +650,7 @@ interface usb20_responder_if  (
         packet stored;
         stored=new q; out_queue[ep].push_back(stored);
       end
-      q.code=(ep && high_speed && full_out(ep))?6:2;
+      q.code=(ep && high_speed && !periodic_out && full_out(ep))?6:2;
       if(ep && out_capacity[ep]) out_queue[ep][$].code=q.code;
       notify_request(q); send_packet(q.code,{});
     end

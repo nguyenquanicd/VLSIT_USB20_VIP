@@ -52,3 +52,7 @@ See [Schedule hub splits and direct USB transfers on a shared microframe clock](
 ## High bandwidth ISO
 
 See [Handle high bandwidth isochronous microframes on USB host and responder](iso_groups.md). Runtime qualification remains NOT_RUN.
+
+## High bandwidth interrupt
+
+See [Schedule high bandwidth USB interrupt traffic with persistent data toggles](interrupt_slots.md). Runtime qualification remains NOT_RUN.

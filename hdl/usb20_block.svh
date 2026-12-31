@@ -386,6 +386,70 @@ task automatic iso_service(inout periodic_ep e,input iso_shape_t shape);
   end
 endtask
 
+iso_shape_t interrupt_shapes[bulk_key_t];
+
+function automatic bit configure_interrupt(input int unsigned addr,ep,input bit rd,
+    input int unsigned mps,transactions);
+  bulk_key_t key;
+  if($isunknown({addr,ep,mps,transactions}) || addr>127 || !ep || ep>15) return 0;
+  key={addr[6:0],ep[3:0],rd};
+  if(!mps && !transactions) begin interrupt_shapes.delete(key); return 1; end
+  if(!mps || mps>1024 || !transactions || transactions>3 ||
+     (transactions==2 && mps<513) || (transactions==3 && mps<683)) return 0;
+  interrupt_shapes[key]='{mps,transactions};
+  return 1;
+endfunction
+
+// One transaction per loop iteration, including retries and duplicates.
+task automatic interrupt_slot(inout periodic_ep e,input iso_shape_t shape,
+    input int unsigned ticks_per_slot,ref int unsigned ticks);
+  logic [31:0] chunk[$],info[$],out_q[$];
+  int unsigned rc,pid,n,cost;
+  cost=transaction_cost(shape.mps);
+  if(e.cost_ticks>cost) cost=e.cost_ticks;
+  e.response=0;
+  if(!e.read_dir) begin
+    if(!e.bytes.size()) return;
+    foreach(e.bytes[j]) if($isunknown(e.bytes[j]) || e.bytes[j]>255) begin
+      e.missed++; return;
+    end
+  end
+  for(int i=0;i<shape.transactions;i++) begin
+    if(64'(ticks)+cost>ticks_per_slot) begin e.missed++; return; end
+    if(e.read_dir) begin
+      host_emit(9,e.addr,e.ep,0,{});
+      capture_frame(chunk,info,rc);
+      pid=rc || !info.size()?0:info[0];
+      if(pid inside {3,11}) begin
+        if(chunk.size()>shape.mps || 64'(e.bytes.size())+chunk.size()>32'h7fffffff) begin
+          e.response=0; e.missed++; return;
+        end
+        repeat(2) tick();
+        host_packet(2,0,0,0,{});
+        if(pid!=(e.toggle?11:3)) begin e.response=0; continue; end
+        foreach(chunk[j]) e.bytes.push_back(chunk[j]);
+        e.response=pid; e.toggle=!e.toggle;
+        if(chunk.size()<shape.mps) return;
+      end else begin
+        repeat(2) tick();
+        e.response=(pid inside {10,14})?pid:0;
+        if(e.response) return;
+      end
+    end else begin
+      n=e.bytes.size()>shape.mps?shape.mps:e.bytes.size();
+      out_q=e.bytes[0:n-1];
+      host_transaction(1,e.addr,e.ep,e.toggle,out_q,pid);
+      e.response=(pid inside {2,10,14})?pid:0;
+      if(e.response==2) begin
+        e.toggle=!e.toggle;
+        if(n==e.bytes.size()) begin e.bytes.delete(); return; end
+        e.bytes=e.bytes[n:$];
+      end else if(e.response) return;
+    end
+  end
+  if(!e.response) e.missed++;
+endtask
+
 task automatic periodic_visit(inout periodic_ep schedule[$],input longint unsigned frame,input int unsigned ticks_per_slot,
                               ref int unsigned ticks,input bit send_sof=1);
   int unsigned slot_number,rc;
@@ -397,6 +461,10 @@ task automatic periodic_visit(inout periodic_ep schedule[$],input longint unsign
     key={schedule[j].addr[6:0],schedule[j].ep[3:0],schedule[j].read_dir};
     if(!schedule[j].period) continue;
     if(frame%schedule[j].period!=schedule[j].phase) continue;
+    if(!schedule[j].iso && high_speed && interrupt_shapes.exists(key)) begin
+      interrupt_slot(schedule[j],interrupt_shapes[key],ticks_per_slot,ticks);
+      continue;
+    end
     if(schedule[j].iso && high_speed && iso_shapes.exists(key)) begin
       iso_shape_t shape;
       longint unsigned cost;
