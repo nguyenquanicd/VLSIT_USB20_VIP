@@ -124,3 +124,7 @@ See [Protect USB full-speed frame boundaries and block repeater collisions](hub_
 ## Cascaded full-speed hub global wake
 
 See [Relay global resume through cascaded full-speed USB hubs](hub_fs_global_wake.md). Runtime qualification remains NOT_RUN.
+
+## Hub status change remote wake
+
+See [Wake suspended USB hubs on local status changes](hub_status_wake.md). Runtime qualification remains NOT_RUN.

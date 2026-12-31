@@ -67,6 +67,8 @@ interface usb20_responder_if  (
   int pending_configuration,pending_halt;
   bit remote_wakeup_capable,self_powered;
   bit remote_wakeup_enabled;
+  bit hub_status_wake_pending;
+  longint unsigned hub_status_wake_signals;
   bit remote_wakeup_by_config[byte unsigned];
   int pending_remote_wakeup=-1;
   bit fs_wakeup_busy;
@@ -605,11 +607,16 @@ interface usb20_responder_if  (
     foreach(translating[key]) if((key>>12)==port_no) translating.delete(key);
   endfunction
 
+  function automatic void note_hub_status_change();
+    if(hub_global_suspended() && remote_wakeup_enabled) hub_status_wake_pending=1;
+  endfunction
+
   function automatic void update_port_connection(input int port_no,
                                                   input bit connected,slow);
     if(!port_powered[port_no] || port_connected[port_no]==connected) return;
     port_connected[port_no]=connected;
     port_connection_change[port_no]=1;
+    note_hub_status_change();
     port_disabled[port_no]=1;
     port_resetting[port_no]=0;
     port_suspended[port_no]=0;
@@ -663,6 +670,7 @@ interface usb20_responder_if  (
     if(hub_local_power_lost==lost) return 1;
     hub_local_power_lost=lost;
     hub_local_power_change=1;
+    note_hub_status_change();
     if(lost) begin
       for(int i=1;i<=hub_port_count;i++) power_down_port(i);
       update_hub_switches();
@@ -671,7 +679,7 @@ interface usb20_responder_if  (
   endfunction
 
   function automatic bit set_hub_overcurrent(input int unsigned port_no,input bit active);
-    bit fault;
+    bit fault,changed;
     int unsigned group;
     if(!hub_power_model || !configuration || hub_overcurrent_mode[1]) return 0;
     if(hub_overcurrent_mode==0) begin
@@ -687,14 +695,20 @@ interface usb20_responder_if  (
       if(overcurrent_inputs[overcurrent_group[i]]) switch_faults[power_group[i]]=1;
     for(int i=1;i<=hub_port_count;i++) begin
       fault=switch_faults[power_group[i]];
-      if(hub_overcurrent_mode==1 && port_overcurrent[i]!=fault)
+      if(hub_overcurrent_mode==1 && port_overcurrent[i]!=fault) begin
         port_overcurrent_change[i]=1;
+        changed=1;
+      end
       port_overcurrent[i]=hub_overcurrent_mode==1 && fault;
       if(fault) power_down_port(i);
     end
-    if(hub_overcurrent_mode==0 && hub_overcurrent!=active) hub_overcurrent_change=1;
+    if(hub_overcurrent_mode==0 && hub_overcurrent!=active) begin
+      hub_overcurrent_change=1;
+      changed=1;
+    end
     hub_overcurrent=hub_overcurrent_mode==0 && active;
     update_hub_switches();
+    if(changed) note_hub_status_change();
     return 1;
   endfunction
 
@@ -1034,6 +1048,7 @@ interface usb20_responder_if  (
     pending_interface=-1; interfaces.configure(0); update_types();
     pending_configuration=-1; pending_halt=-1; halt_in=0; halt_out=0;
     pending_remote_wakeup=-1; remote_wakeup_enabled=0; fs_wakeup_busy=0;
+    clear_hub_status_wake();
     hid_idle.delete(); hid_protocol.delete(); line_state.delete();
     link.idle(); device_address=0; pending_address=-1; configuration=0; in_toggle=0; out_toggle=0; control.delete(); stalled=0;
   endtask
@@ -1440,10 +1455,16 @@ interface usb20_responder_if  (
     else status=4;
   endtask
 
-  task automatic relay_hub_wake(input int unsigned port_no);
-    int unsigned status;
+  function automatic void clear_hub_status_wake();
+    hub_status_wake_pending=0;
+    hub_status_wake_signals=0;
+    hs_wakeup_busy=0;
+  endfunction
+
+  task automatic relay_hub_wake(input int unsigned port_no,output int unsigned status);
+    status=2;
     if(!hub_global_suspended() || hub_global_k || !remote_wakeup_enabled ||
-       port_disabled[port_no] || port_resuming[port_no]) return;
+       (port_no && (port_disabled[port_no] || port_resuming[port_no]))) return;
     if(high_speed) begin
       if(hs_hub_wake_origin) return;
       hs_hub_wake_origin=port_no;
@@ -1454,6 +1475,28 @@ interface usb20_responder_if  (
       fs_hub_wake_origin=port_no;
       fs_request_remote_wakeup(2ms,status);
       if(status) fs_hub_wake_origin=0;
+    end
+  endtask
+
+  task automatic serve_hub_status_wake();
+    int unsigned status;
+    forever begin
+      wait(hub_status_wake_pending);
+      while(hub_global_suspended() && remote_wakeup_enabled) begin
+        if(!hub_global_k && !fs_wakeup_busy && !hs_wakeup_busy &&
+           link.oe===1'b0 && {dp_in,dm_in}===2'b10 &&
+           (high_speed?hs_last_line:fs_last_line)===2'b10 &&
+           $realtime-(high_speed?hs_idle_since:fs_line_since)>=5ms) begin
+          relay_hub_wake(0,status);
+          if(status==0) begin
+            hub_status_wake_signals++;
+            wait(!hs_suspended && !fs_suspended);
+            break;
+          end
+        end
+        link.sample_edge();
+      end
+      hub_status_wake_pending=0;
     end
   endtask
 
@@ -1488,6 +1531,7 @@ interface usb20_responder_if  (
     recovery_until[port_no]=0;
     if(hs_frame) hs_babble_events[port_no]++;
     else fs_babble_events[port_no]++;
+    note_hub_status_change();
     discard_port_work(port_no);
   endfunction
 
@@ -1640,6 +1684,7 @@ interface usb20_responder_if  (
       fork
         serve_awake();
         guard_repeater_frame();
+        serve_hub_status_wake();
         wait(rst_n!==1 || (fs_bus_reset_active && !hs_chirp_enable));
         detect_chirp_reset(negotiated_reset);
       join_any
@@ -1789,6 +1834,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
     #20ms;
     bus.tick();
     hub.port_suspend_change[PORT_NO]=1;
+    hub.note_hub_status_change();
     end_port_resume();
     bus.oe=0;
     hub.recovery_until[PORT_NO]=$time+10ms;
@@ -1830,6 +1876,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
 
   task automatic detect_port_wake();
     bit qualified;
+    int unsigned status;
     forever begin
       wait(remote_wake_k);
       qualified=0;
@@ -1839,7 +1886,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
       join_any
       disable fork;
       if(qualified) begin
-        if(global_suspend) hub.relay_hub_wake(PORT_NO);
+        if(global_suspend) hub.relay_hub_wake(PORT_NO,status);
         else hub.queue_port_resume(PORT_NO);
       end
       wait(!remote_wake_k);
@@ -1957,6 +2004,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
       hub.port_disabled[PORT_NO]=0;
       hub.port_reset_change[PORT_NO]=1;
     end else hub.port_enable_change[PORT_NO]=1;
+    hub.note_hub_status_change();
     hub.port_resetting[PORT_NO]=0;
   endtask
 

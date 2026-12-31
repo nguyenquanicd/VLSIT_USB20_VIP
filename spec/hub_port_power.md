@@ -57,3 +57,7 @@ The fault inputs model status and switch behavior at the digital boundary. See t
 
 
 Runtime qualification remains NOT_RUN.
+
+## Hub status change remote wake
+
+See [Wake suspended USB hubs on local status changes](hub_status_wake.md). Runtime qualification remains NOT_RUN.

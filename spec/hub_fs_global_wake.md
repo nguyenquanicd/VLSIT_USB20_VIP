@@ -11,7 +11,7 @@ Enable `fs_repeater_enable`, `fs_suspend_enable` and `hub_global_resume_enable` 
 
 After resume, host SOFs keep the tree awake and start a fresh repeater frame lock. Allow the 10 ms data recovery interval before accessing resumed devices. An interrupted translator operation can be reissued after recovery. In the example, `fs_wait_remote_wakeup` starts before the endpoint initiates wake. The two hub ports must have completed their normal reset and enable sequence.
 
-The cascade uses digital pin levels and explicit drive direction. Local wake announcements generated solely by changes in a hub's own connection or power status are a separate feature. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.7, 11.1.2.2 and 11.9.
+The cascade uses digital pin levels and explicit drive direction. A suspended hub can also raise upstream wake on its own connection and power status changes. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 7.1.7.7, 11.1.2.2 and 11.9.
 
 ~~~systemverilog
 
@@ -96,3 +96,7 @@ The cascade uses digital pin levels and explicit drive direction. Local wake ann
 
 
 Runtime qualification remains NOT_RUN.
+
+## Hub status change remote wake
+
+See [Wake suspended USB hubs on local status changes](hub_status_wake.md). Runtime qualification remains NOT_RUN.

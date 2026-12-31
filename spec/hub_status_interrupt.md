@@ -86,3 +86,7 @@ See [Propagate USB hub global resume and downstream wake](hub_global_resume.md).
 ## High-speed hub EOF and babble isolation
 
 See [Isolate USB high-speed hub babble at microframe EOF](hub_hs_babble.md). Runtime qualification remains NOT_RUN.
+
+## Hub status change remote wake
+
+See [Wake suspended USB hubs on local status changes](hub_status_wake.md). Runtime qualification remains NOT_RUN.
