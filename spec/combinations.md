@@ -76,3 +76,7 @@ See [Support device initiated remote wakeup on direct USB High-speed links](hs_r
 ## Downstream selective suspend and host resume
 
 See [Implement USB hub selective suspend and host resume](hub_port_suspend.md). Runtime qualification remains NOT_RUN.
+
+## Hub port wake and status interrupt
+
+See [Report USB hub port wake on the status interrupt endpoint](hub_status_interrupt.md). Runtime qualification remains NOT_RUN.

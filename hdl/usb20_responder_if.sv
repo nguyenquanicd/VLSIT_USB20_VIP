@@ -41,7 +41,8 @@ interface usb20_responder_if  (
   endtask
 
   usb20_if link(clk,rst_n);
-  bit high_speed=0;
+  bit high_speed=0,split_hub=0;
+  bit [6:0] hub_address=1;
   assign link.dp_in=dp_in;
   assign link.dm_in=dm_in;
   assign dp_out=link.dp_out;
@@ -49,6 +50,9 @@ interface usb20_responder_if  (
   assign oe=link.oe;
   packet descriptors[int],in_queue[16][$];
   logic [31:0] control[$];
+  localparam int HUB_DESCRIPTOR_KEY=16'h2900;
+  int unsigned hub_status_ep,hub_port_count;
+  logic [31:0] hub_status_packet[$];
   int unsigned max_packet=64,device_address,configuration,frame_number;
   int pending_address;
   bit [15:0] in_toggle,out_toggle,stalled;
@@ -86,7 +90,7 @@ interface usb20_responder_if  (
   function automatic bit try_post_in(input packet response);
     packet copy;
     if(response==null) return 0;
-    if(!response.id || response.id>15) return 0;
+    if(!response.id || response.id>15 || (split_hub && response.id==hub_status_ep)) return 0;
     if(high_speed && !iso_in[response.id]) begin
       bit [11:0] key;
       key={device_address[6:0],response.id[3:0],1'b1};
@@ -107,7 +111,8 @@ interface usb20_responder_if  (
       input logic [31:0] bytes[$],input bit append_zlp=0);
     packet part;
     longint unsigned needed;
-    if(!ep || ep>15 || iso_in[ep] || (high_speed?mps!=512:!(mps inside {8,16,32,64}))) return 0;
+    if(!ep || ep>15 || (split_hub && ep==hub_status_ep) || iso_in[ep] ||
+       (high_speed?mps!=512:!(mps inside {8,16,32,64}))) return 0;
     foreach(bytes[i]) if($isunknown(bytes[i]) || bytes[i]>255) return 0;
     needed=(64'(bytes.size())+mps-1)/mps;
     if(!bytes.size() || (append_zlp && bytes.size()%mps==0)) needed++;
@@ -154,10 +159,12 @@ interface usb20_responder_if  (
       interfaces.configure(configuration);
       update_types();
       halt_in=0; halt_out=0; in_toggle[15:1]=0; out_toggle[15:1]=0;
+      hub_status_packet.delete();
     end
     if(pending_interface>=0) begin
       bit [31:0] changed;
       changed=interfaces.switch_to(pending_interface,pending_alt);
+      if(hub_status_ep && changed[16+hub_status_ep]) hub_status_packet.delete();
       pending_interface=-1;
       update_types();
       in_toggle &= ~changed[31:16]; halt_in &= ~changed[31:16];
@@ -174,7 +181,10 @@ interface usb20_responder_if  (
     if(pending_halt>=0) begin
       if(pending_direction) begin
         halt_in[pending_halt]=pending_set;
-        if(!pending_set) in_toggle[pending_halt]=0;
+        if(!pending_set) begin
+          in_toggle[pending_halt]=0;
+          if(pending_halt==hub_status_ep) hub_status_packet.delete();
+        end
       end else begin
         halt_out[pending_halt]=pending_set;
         if(!pending_set) out_toggle[pending_halt]=0;
@@ -199,8 +209,6 @@ interface usb20_responder_if  (
   endtask
 
 
-  bit split_hub=0;
-  bit [6:0] hub_address=1;
   bit [7:0] hid_protocol[int],hid_idle[int];
   packet reports[int],coding[int];
   bit [15:0] line_state[int];
@@ -263,6 +271,69 @@ interface usb20_responder_if  (
     return port_suspended[port_no] || $time<recovery_until[port_no];
   endfunction
 
+  function automatic bit configure_hub_status(input int unsigned ep,
+                                               input logic [31:0] bytes[$]);
+    packet descriptor;
+    int unsigned count,bitmap_bytes;
+    if(running || configuration || ep<1 || ep>15 || bytes.size()<9) return 0;
+    foreach(bytes[i]) if($isunknown(bytes[i]) || bytes[i]>255) return 0;
+    count=bytes[2];
+    bitmap_bytes=count/8+1;
+    if(count<1 || count>127 || bytes[1]!=8'h29 ||
+       bytes[0]!=bytes.size() || bytes.size()!=7+2*bitmap_bytes) return 0;
+    foreach(port_work[i]) if(i>count) return 0;
+    descriptor=new();
+    descriptor.data=bytes;
+    descriptor.count=bytes.size();
+    descriptors[HUB_DESCRIPTOR_KEY]=descriptor;
+    hub_status_ep=ep;
+    hub_port_count=count;
+    hub_status_packet.delete();
+    return 1;
+  endfunction
+
+  function automatic void hub_class_setup(input logic [31:0] setup[$]);
+    int unsigned length;
+    length={setup[7][7:0],setup[6][7:0]};
+    if(setup[1]==6 && setup[2]==0 && setup[3]==8'h29 &&
+       setup[4]==0 && setup[5]==0 && descriptors.exists(HUB_DESCRIPTOR_KEY)) begin
+      foreach(descriptors[HUB_DESCRIPTOR_KEY].data[i])
+        if(i<length) control.push_back(descriptors[HUB_DESCRIPTOR_KEY].data[i]);
+    end else if(setup[1]==0 && setup[2]==0 && setup[3]==0 &&
+                setup[4]==0 && setup[5]==0 && length==4) begin
+      control='{0,0,0,0};
+    end else stalled[0]=1;
+  endfunction
+
+  function automatic void queue_port_resume(input int port_no);
+    packet item;
+    if(!port_suspended[port_no] || port_resuming[port_no]) return;
+    port_resuming[port_no]=1;
+    item=new();
+    item.epoch=reset_epoch;
+    item.side.push_back(PORT_RESUME_JOB);
+    void'(port_work[port_no].try_put(item));
+  endfunction
+
+  task automatic send_hub_status(input int unsigned ep);
+    bit [127:0] bitmap;
+    bit accepted;
+    if(!hub_status_packet.size()) begin
+      bitmap=0;
+      for(int port_no=1;port_no<=hub_port_count;port_no++)
+        bitmap[port_no]=port_suspend_change[port_no];
+      if(bitmap==0) begin send_packet(10,{}); return; end
+      for(int i=0;i<=hub_port_count/8;i++)
+        hub_status_packet.push_back(32'(bitmap[8*i+:8]));
+    end
+    send_packet(in_toggle[ep]?11:3,hub_status_packet);
+    receive_ack(accepted);
+    if(accepted) begin
+      in_toggle[ep]=!in_toggle[ep];
+      hub_status_packet.delete();
+    end else missed_ack[ep]++;
+  endtask
+
   function automatic void port_class_setup(input logic [31:0] setup[$]);
     int port_no;
     bit [15:0] status_word,change_word;
@@ -312,13 +383,7 @@ interface usb20_responder_if  (
         foreach(translated[key]) if((key>>12)==port_no) translated.delete(key);
         foreach(translating[key]) if((key>>12)==port_no) translating.delete(key);
       end
-      PORT_ACTION_RESUME: if(port_suspended[port_no] && !port_resuming[port_no]) begin
-        port_resuming[port_no]=1;
-        item=new();
-        item.epoch=reset_epoch;
-        item.side.push_back(PORT_RESUME_JOB);
-        void'(port_work[port_no].try_put(item));
-      end
+      PORT_ACTION_RESUME: queue_port_resume(port_no);
       PORT_ACTION_ACK_CHANGE: port_suspend_change[port_no]=0;
       default: ;
     endcase
@@ -340,7 +405,8 @@ interface usb20_responder_if  (
     end
   endtask
   function automatic void attach_port(input int port_no);
-    if(port_no<1 || port_no>127 || port_work.exists(port_no))
+    if(port_no<1 || port_no>127 || port_work.exists(port_no) ||
+       (hub_port_count && port_no>hub_port_count))
       $fatal(1,"Invalid or duplicate USB translator port");
     port_work[port_no]=new();
   endfunction
@@ -576,6 +642,7 @@ interface usb20_responder_if  (
     iso_boundary(1);
     saved_token=0; frame_seen=0; translating.delete();
     pending_port_action=PORT_ACTION_NONE;
+    hub_status_packet.delete();
     port_suspended='0; port_resuming='0; port_suspend_change='0;
     foreach(recovery_until[i]) recovery_until[i]=0;
     foreach(port_work[i]) while(port_work[i].try_get(stale)) begin end
@@ -610,8 +677,8 @@ interface usb20_responder_if  (
       return;
     end
     if(payload[0][6:0]!=device_address &&
-       !(split_hub && high_speed && ep==0 && !device_address &&
-         payload[0][6:0]==hub_address)) return;
+       !(split_hub && high_speed && !device_address && payload[0][6:0]==hub_address &&
+         (ep==0 || (pid==9 && ep==hub_status_ep)))) return;
     interrupt_key={device_address[6:0],ep[3:0],1'b0};
     periodic_out=ep!=0 && high_speed && !iso_out[ep] &&
                  link.interrupt_shapes.exists(interrupt_key);
@@ -631,6 +698,10 @@ interface usb20_responder_if  (
       notify_request(q);
       if(!interfaces.enabled(1,ep)) return;
       if(stalled[ep] || halt_in[ep]) begin send_packet(14,{}); return; end
+      if(split_hub && high_speed && ep && ep==hub_status_ep) begin
+        if(configuration) send_hub_status(ep);
+        return;
+      end
       if(ep && high_speed && iso_in[ep] && link.iso_shapes.exists({device_address[6:0],ep[3:0],1'b1})) begin
         bit [11:0] key;
         key={device_address[6:0],ep[3:0],1'b1};
@@ -693,6 +764,8 @@ interface usb20_responder_if  (
         pending_port_action=PORT_ACTION_NONE;
         if(split_hub && high_speed && (payload[0] inside {8'h23,8'ha3}))
           port_class_setup(payload);
+        else if(split_hub && high_speed && payload[0]==8'ha0)
+          hub_class_setup(payload);
         else if(payload[0][6:5]==1) class_setup(payload);
         else if(payload[0][6:5]!=0) stalled[0]=1;
         else case(payload[1])
@@ -1042,6 +1115,25 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
     hub.port_resuming[PORT_NO]=0;
   endtask
 
+  wire remote_wake_k=hub.split_hub && hub.high_speed && !hub.hs_suspended &&
+                     hub.port_suspended[PORT_NO] && !hub.port_resuming[PORT_NO] &&
+                     bus.oe===1'b0 && {bus.dp_in,bus.dm_in}===2'b01;
+
+  task automatic detect_port_wake();
+    forever begin
+      wait(remote_wake_k);
+      fork
+        begin
+          #2500ns;
+          if(remote_wake_k) hub.queue_port_resume(PORT_NO);
+        end
+        wait(!remote_wake_k);
+      join_any
+      disable fork;
+      wait(!remote_wake_k);
+    end
+  endtask
+
   task automatic run_port();
     packet q,r;
     forever begin
@@ -1071,6 +1163,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
       wait(hub.rst_n===1);
       fork
         run_port();
+        detect_port_wake();
         wait(hub.rst_n!==1);
       join_any
       disable fork;
