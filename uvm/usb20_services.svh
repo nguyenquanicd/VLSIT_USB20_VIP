@@ -988,6 +988,7 @@ class usb20_lpm_request_cmd extends usb20_service_item;
   logic [3:0] p_ep=0;
   usb20_chk_pkg::lpm_attributes_t p_attributes=11'h001;
   int unsigned p_response_ticks=0,p_max_attempts=3;
+  bit p_besl_mode;
   bit [3:0] p_response_pid;
   int unsigned p_status;
 
@@ -1002,7 +1003,7 @@ class usb20_lpm_request_cmd extends usb20_service_item;
     p_ep=src.p_ep;
     p_attributes=src.p_attributes;
     p_response_ticks=src.p_response_ticks;
-    p_max_attempts=src.p_max_attempts;
+    p_max_attempts=src.p_max_attempts; p_besl_mode=src.p_besl_mode;
     p_response_pid=src.p_response_pid;
     p_status=src.p_status;
   endfunction
@@ -1011,12 +1012,13 @@ class usb20_lpm_request_cmd extends usb20_service_item;
     if(!$cast(other,rhs) || other==null) return 0;
     return p_addr===other.p_addr && p_ep===other.p_ep &&
            p_attributes===other.p_attributes && p_response_ticks==other.p_response_ticks &&
-           p_max_attempts==other.p_max_attempts &&
+           p_max_attempts==other.p_max_attempts && p_besl_mode==other.p_besl_mode &&
            p_response_pid==other.p_response_pid && p_status==other.p_status &&
            super.do_compare(rhs,comparer);
   endfunction
   virtual task execute(virtual usb20_if bus);
-    bus.host_lpm_request(p_addr,p_ep,p_attributes,p_response_pid,p_status,p_response_ticks,p_max_attempts);
+    bus.host_lpm_request(p_addr,p_ep,p_attributes,p_response_pid,p_status,
+                         p_response_ticks,p_max_attempts,p_besl_mode);
     status=p_status;
   endtask
 endclass

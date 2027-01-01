@@ -344,7 +344,7 @@ task automatic host_lpm_request(
     input logic [6:0] addr,input logic [3:0] ep,
     input usb20_chk_pkg::lpm_attributes_t attributes,
     output bit [3:0] response_pid,output int unsigned status,
-    input int unsigned response_ticks=0,max_attempts=1);
+    input int unsigned response_ticks=0,max_attempts=1,input bit besl_mode=0);
   import usb20_chk_pkg::*;
   logic [31:0] bytes[$],info[$];
   int unsigned wait_ticks,rx_status;
@@ -380,6 +380,7 @@ task automatic host_lpm_request(
           end
           if(response_pid==2 && attributes.link_state==1) begin
             host_lpm_accepted=attributes;
+            host_lpm_besl=besl_mode; host_lpm_service_at=0;
             host_lpm_residency_until=$realtime+60us;
             host_lpm_in_l1=1;
             if(high_speed) begin #9us; hs_full_speed_term=1; end
@@ -1705,7 +1706,10 @@ endtask
 
 
 // End L1 resume using the restored packet speed and allow device recovery.
-task automatic drive_l1_resume(input time duration);
+task automatic drive_l1_resume(input time duration,service_latency=0,
+                               input realtime resume_started=-1.0,input bit wait_for_service=1);
+  realtime remaining;
+  host_lpm_service_at=(resume_started<0.0?$realtime:resume_started)+service_latency;
   {dp_out,dm_out}=2'b01; oe=1;
   #(duration);
   {dp_out,dm_out}=2'b00;
@@ -1719,14 +1723,17 @@ task automatic drive_l1_resume(input time duration);
   end
   oe=0;
   #10us;
+  remaining=host_lpm_service_at-$realtime;
+  if(wait_for_service && remaining>0.0) #(remaining);
   tick();
 endtask
 
 // A zero wait starts a host-initiated resume. A nonzero wait reflects a device wake.
 task automatic host_lpm_resume(input time wait_time,reflect_time,
-    output int unsigned status);
+    output int unsigned status,input bit wait_for_service=1);
   bit done,detected;
-  realtime remaining;
+  realtime remaining,wake_started;
+  time service_latency;
   done=0; detected=0; status=1;
   if(rst_n!==1) begin status=4; return; end
   if(!host_lpm_in_l1 || oe!==0 || fs_low_speed_active || (high_speed && lpm_low_speed) ||
@@ -1734,6 +1741,7 @@ task automatic host_lpm_resume(input time wait_time,reflect_time,
      (wait_time && (!host_lpm_accepted.remote_wake ||
                     reflect_time<60us || reflect_time>990us))) return;
   if({dp_in,dm_in}!==2'b10) begin status=2; return; end
+  service_latency=host_lpm_besl?usb20_chk_pkg::lpm_besl_latency(host_lpm_accepted.hird):0;
 
   fork begin
     fork
@@ -1744,6 +1752,7 @@ task automatic host_lpm_resume(input time wait_time,reflect_time,
               begin
                 wait({dp_in,dm_in}!==2'b10);
                 if({dp_in,dm_in}===2'b01) begin
+                  wake_started=$realtime;
                   fork begin
                     fork
                       begin #2500ns; detected={dp_in,dm_in}===2'b01; end
@@ -1758,13 +1767,15 @@ task automatic host_lpm_resume(input time wait_time,reflect_time,
             join_any
             disable fork;
           end join
-          if(!status && detected) drive_l1_resume(reflect_time);
+          if(!status && detected)
+            drive_l1_resume(reflect_time,service_latency,wake_started,wait_for_service);
         end else begin
           remaining=host_lpm_residency_until-$realtime;
           if(remaining>0.0) #(remaining);
           if({dp_in,dm_in}!==2'b10) status=2;
           else begin
-            drive_l1_resume(50us+75us*host_lpm_accepted.hird);
+            drive_l1_resume(usb20_chk_pkg::lpm_resume_duration(host_lpm_accepted.hird,host_lpm_besl),
+                            service_latency,-1.0,wait_for_service);
             status=0;
           end
         end

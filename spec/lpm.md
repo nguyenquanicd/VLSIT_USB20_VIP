@@ -10,6 +10,18 @@ On success, inspect `p_capability.bcd_usb`, `bos_available`, `usb20_extension`, 
 
 [USB 2.0 Link Power Management ECN, section 3](https://kyb.fei.tuke.sk/PSvR/Literatura/USB2.pdf#page=9)
 
+## BESL capability and resume timing
+
+Call `configure_besl_bos(baseline, deep)` on the responder to advertise BESL support in the USB 2.0 Extension descriptor. Use codes 0–15 for recommended operating points and −1 to omit a recommendation. For example, `configure_besl_bos(4,7)` advertises a 400 µs baseline and a 2 ms deep recommendation. The same Device descriptor version requirement applies as for ordinary BOS. Installing a BOS with BESL enabled also selects the alternate HIRD timing for the device responder.
+
+Host BOS discovery returns `besl`, `baseline_besl_valid`, `baseline_besl`, `deep_besl_valid` and `deep_besl` in `p_capability`. Set `p_besl_mode=1` on `usb20_lpm_request_seq` after selecting this profile for the link. Set `p_attributes.hird` to the BESL code to send in bits 7:4. This field name remains the same for both profiles.
+
+With BESL active, host-directed resume drives K for the corresponding alternate HIRD duration from Table X-X1. For example, code 4 drives K for 350 µs and targets transaction service 400 µs after resume starts. Reflected remote wake retains its dedicated K-duration setting. Both paths wait for end-of-resume recovery and the selected service time before the host service returns. Device-side `lpm_resume_service_at` reports that nominal point without delaying acceptance of otherwise valid traffic after recovery.
+
+For a downstream hub port, call `configure_port_lpm_besl(port)` before serving hub requests. Use the same four-bit code on Set-and-Test entry and Clear Port Feature (PORT_L1). The hub handles alternate HIRD and reflected wake on that port. It reports exit completion through the change bit and holds traffic until the BESL service point. A traffic scheduler using these services owns when to issue the first periodic or asynchronous transaction after resume.
+
+[USB 2.0 LPM errata, USB 2.0 Extension capability and BESL/HIRD encodings](https://git.nefarius.at/nefarius/USB-Bluetooth-Specs/media/commit/44dc511c13f5feba7fb91625e8acb1775f3ddefe/usb_20_0702115/USB2-LPM-Errata-final.pdf#page=5)
+
 ## Host request service
 
 Use `usb20_lpm_request_seq` on the normal sequencer, or call `usb20_if.host_lpm_request` while the caller exclusively owns the full-speed or high-speed link. Select the speed before the service. Supply the target address and endpoint. The UVM command defaults to endpoint zero, link state L1, HIRD zero and remote wake disabled. To change the requested state or wake policy, set the corresponding members of `p_attributes`. Keep its reserved bits zero.
@@ -50,7 +62,7 @@ To generate a device wake, call `lpm_request_remote_wakeup(status)` after the re
 
 ## Hub downstream PORT_L1
 
-Enable `hub_lpm_enable` on a hub responder with connected Low-Speed, Full-Speed or High-Speed port workers. Configure and address the hub before issuing a port command. For a High-Speed downstream port, supply the hub's High-Speed reference clock and use `hub.port_l1_full_speed_term[port]` in the resolved termination model. The controls below exercise the HIRD profile.
+Enable `hub_lpm_enable` on a hub responder with connected Low-Speed, Full-Speed or High-Speed port workers. Configure and address the hub before issuing a port command. For a High-Speed downstream port, supply the hub's High-Speed reference clock and use `hub.port_l1_full_speed_term[port]` in the resolved termination model. The controls use the original HIRD profile by default and accept the alternate timing on BESL-enabled ports.
 
 | UVM action in `usb20_hub_lpm_seq` | Hub request |
 | --- | --- |
@@ -62,7 +74,7 @@ Supply `p_hub_addr`, `p_port` (1–15) and the hub's EP0 maximum packet size. En
 
 The hub stops forwarding to the selected port while it requests L1. EP0 NAKs data-stage INs until the worker finishes. The host service retries those INs up to `p_nak_retries` (default 32) without repeating SETUP. On a successful control transfer, the entry completion byte is 00h for ACK or a port already in L1, 10h for NYET, 11h for timeout or an ineligible port, and 30h for STALL. Other ports continue independently.
 
-Port GET_STATUS exposes L1 at bit 5 of `wPortStatus`. An accepted downstream wake or host-issued clear resumes the selected port. Completion clears its L1 status, sets bit 5 of `wPortChange` and signals the hub status endpoint. The change latch is cleared by `HUB_LPM_ACK_CHANGE`. BESL timing and an upstream hub in L1 have separate remaining scope.
+Port GET_STATUS exposes L1 at bit 5 of `wPortStatus`. An accepted downstream wake or host-issued clear resumes the selected port. Completion clears its L1 status, sets bit 5 of `wPortChange` and signals the hub status endpoint. The change latch is cleared by `HUB_LPM_ACK_CHANGE`. An upstream hub in L1 and multi-hop wake have separate remaining scope.
 
 [USB 2.0 Link Power Management ECN, section 4.10](https://kyb.fei.tuke.sk/PSvR/Literatura/USB2.pdf#page=24) · [USB 2.0 LPM errata, Set-and-Test request and completion codes](https://git.nefarius.at/nefarius/USB-Bluetooth-Specs/media/commit/44dc511c13f5feba7fb91625e8acb1775f3ddefe/usb_20_0702115/USB2-LPM-Errata-final.pdf#page=6)
 

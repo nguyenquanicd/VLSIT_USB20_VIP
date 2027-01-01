@@ -43,12 +43,12 @@ interface usb20_responder_if  (
   usb20_if link(clk,rst_n);
   bit high_speed=0,split_hub=0,fs_repeater_enable=0;
   bit fs_pre_active,fs_pre_payload;
-  bit lpm_enable,lpm_busy,lpm_low_speed;
+  bit lpm_enable,lpm_busy,lpm_low_speed,lpm_besl_enable,lpm_device_wake;
   bit lpm_ls_retry_rx;
   realtime lpm_ls_retry_until;
   bit [3:0] lpm_accepted_ep;
   bit lpm_entry_pending,lpm_duplicate_window,lpm_asleep,lpm_hs_eor,lpm_wake_busy,lpm_bus_reset;
-  realtime lpm_enter_at,lpm_entered_at;
+  realtime lpm_enter_at,lpm_entered_at,lpm_resume_service_at;
   usb20_chk_pkg::lpm_attributes_t lpm_accepted;
   longint unsigned lpm_entries,lpm_resumes,lpm_wake_signals;
   wire [127:1] fs_ls_returning;
@@ -287,6 +287,7 @@ interface usb20_responder_if  (
     descriptor.data=bytes;
     descriptor.count=bytes.size();
     descriptors[BOS_DESCRIPTOR_KEY]=descriptor;
+    lpm_besl_enable=capability.besl;
     return 1;
   endfunction
 
@@ -295,6 +296,15 @@ interface usb20_responder_if  (
     return install_bos_descriptor('{5,15,12,0,1,7,16,2,
                                     32'(attributes[7:0]),32'(attributes[15:8]),
                                     32'(attributes[23:16]),32'(attributes[31:24])});
+  endfunction
+
+  function automatic bit configure_besl_bos(input int baseline=-1,deep=-1);
+    logic [31:0] attributes;
+    if(!(baseline inside {[-1:15]}) || !(deep inside {[-1:15]})) return 0;
+    attributes=32'h6;
+    if(baseline>=0) begin attributes[3]=1; attributes[11:8]=baseline[3:0]; end
+    if(deep>=0) begin attributes[4]=1; attributes[15:12]=deep[3:0]; end
+    return configure_lpm_bos(attributes);
   endfunction
 
   function automatic bit bos_available();
@@ -478,7 +488,8 @@ interface usb20_responder_if  (
                 PORT_ACTION_L1_RESUME, PORT_ACTION_ACK_L1} port_action_t;
   localparam int PORT_RESUME_JOB=0,PORT_L1_ENTRY_JOB=16,PORT_L1_RESUME_JOB=17;
   bit hub_lpm_enable;
-  bit [127:1] port_l1,port_l1_busy,port_l1_change;
+  bit [127:1] port_l1,port_l1_busy,port_l1_change,port_besl_enable,port_l1_besl;
+  bit [3:0] port_l1_code[128];
   wire [127:1] port_l1_full_speed_term;
   packet port_l1_job[128],lpm_control_job;
   port_action_t pending_port_action=PORT_ACTION_NONE;
@@ -524,7 +535,7 @@ interface usb20_responder_if  (
 
   function automatic bit port_routes_paused(input int port_no);
     return hub_global_suspended() || !port_powered[port_no] || port_suspended[port_no] || port_l1[port_no] ||
-           port_l1_busy[port_no] || port_resetting[port_no] ||
+           port_l1_busy[port_no] || port_resuming[port_no] || port_resetting[port_no] ||
            port_disabled[port_no] || $time<recovery_until[port_no];
   endfunction
 
@@ -721,6 +732,12 @@ interface usb20_responder_if  (
     return 3;
   endfunction
 
+  function automatic bit configure_port_lpm_besl(input int port_no,input bit enable=1);
+    if(running || !(port_no inside {[1:15]})) return 0;
+    port_besl_enable[port_no]=enable;
+    return 1;
+  endfunction
+
   function automatic void start_port_lpm(input logic [31:0] setup[$]);
     int port_no;
     packet item;
@@ -740,7 +757,7 @@ interface usb20_responder_if  (
     item=new();
     item.epoch=reset_epoch;
     item.address=setup[5][6:0];
-    item.meta={27'b0,setup[5][7],setup[4][7:4]};
+    item.meta={26'b0,port_besl_enable[port_no],setup[5][7],setup[4][7:4]};
     item.side.push_back(PORT_L1_ENTRY_JOB);
     if(!port_work[port_no].try_put(item)) begin control='{32'h11}; return; end
     port_l1_busy[port_no]=1;
@@ -756,6 +773,7 @@ interface usb20_responder_if  (
     end
     port_l1_job[port_no]=null;
     port_l1[port_no]=0; port_l1_busy[port_no]=0; port_l1_change[port_no]=0;
+    port_l1_besl[port_no]=0; port_l1_code[port_no]=0;
   endfunction
 
   function automatic void queue_port_lpm_resume(input int port_no,input bit [3:0] hird);
@@ -780,6 +798,8 @@ interface usb20_responder_if  (
       port_no=setup[4][3:0];
       if(!hub_lpm_enable || !valid_hub_port(port_no) || setup[3] || setup[5] ||
          setup[6] || setup[7]) stalled[0]=1;
+      else if(port_l1[port_no] && port_l1_besl[port_no] &&
+              setup[4][7:4]!=port_l1_code[port_no]) stalled[0]=1;
       else begin
         pending_port=port_no;
         pending_port_selector=setup[4][7:4];
@@ -1389,6 +1409,7 @@ interface usb20_responder_if  (
     lpm_entry_pending=0; lpm_duplicate_window=0; lpm_asleep=0; lpm_hs_eor=0;
     lpm_wake_busy=0; lpm_bus_reset=0; lpm_accepted='0; lpm_accepted_ep=0;
     lpm_ls_retry_rx=0; lpm_ls_retry_until=0;
+    lpm_device_wake=0; lpm_resume_service_at=0;
     lpm_entries=0; lpm_resumes=0; lpm_wake_signals=0;
     iso_boundary(1);
     saved_token=0; frame_seen=0; translating.delete();
@@ -2060,12 +2081,14 @@ interface usb20_responder_if  (
     forever begin
       logic [1:0] observed,previous;
       realtime line_since;
+      time minimum_k;
       bit qualified_eor,resumed;
       wait(lpm_entry_pending);
       while(lpm_duplicate_window || $realtime<lpm_enter_at) link.sample_edge();
       lpm_entry_pending=0;
       lpm_asleep=1;
       lpm_entered_at=$realtime;
+      lpm_resume_service_at=0; lpm_device_wake=0;
       lpm_entries++;
 
       previous={dp_in,dm_in}; line_since=$realtime;
@@ -2078,8 +2101,10 @@ interface usb20_responder_if  (
           lpm_ls_retry_rx=0;
         if(observed!==previous) begin
           if(previous===2'b01 && observed===2'b00) begin
+            minimum_k=lpm_besl_enable && !lpm_device_wake ?
+              usb20_chk_pkg::lpm_resume_duration(lpm_accepted.hird,1)-1us : 49us;
             qualified_eor=line_since-lpm_entered_at>=50us &&
-                          $realtime-line_since>=49us && !lpm_wake_busy;
+                          $realtime-line_since>=minimum_k && !lpm_wake_busy;
             lpm_hs_eor=qualified_eor && high_speed;
           end else if(!high_speed && qualified_eor && previous===2'b00 &&
                       observed===2'b10 && $realtime-line_since>=1250ns &&
@@ -2087,7 +2112,11 @@ interface usb20_responder_if  (
           else begin
             qualified_eor=0;
             lpm_hs_eor=0;
+            lpm_resume_service_at=0;
           end
+          if(qualified_eor && previous===2'b01 && lpm_besl_enable)
+            lpm_resume_service_at=line_since+usb20_chk_pkg::lpm_besl_latency(lpm_accepted.hird);
+          if(previous===2'b01) lpm_device_wake=0;
           previous=observed; line_since=$realtime;
         end else if(observed===2'b00) begin
           if(high_speed && qualified_eor && $realtime-line_since>=2us) resumed=1;
@@ -2112,7 +2141,7 @@ interface usb20_responder_if  (
     if(!running || !lpm_asleep || lpm_hs_eor || !lpm_accepted.remote_wake ||
        lpm_wake_busy || lpm_duplicate_window || link.oe!==0 || {dp_in,dm_in}!==2'b10 ||
        $realtime-lpm_entered_at<50us) return;
-    lpm_wake_busy=1;
+    lpm_wake_busy=1; lpm_device_wake=1;
     {link.dp_out,link.dm_out}=2'b01; link.oe=1;
     fork begin
       fork
@@ -2463,7 +2492,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
     fork
       begin
         bus.tick();
-        bus.host_lpm_request(item.address[6:0],0,attributes,reply_pid,status,0,3);
+        bus.host_lpm_request(item.address[6:0],0,attributes,reply_pid,status,0,3,item.meta[5]);
       end
       wait(item.cancelled || item.epoch!=hub.reset_epoch);
     join_any
@@ -2471,7 +2500,11 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
     if(item.cancelled || item.epoch!=hub.reset_epoch) begin bus.idle(); return; end
     item.code=32'h11;
     if(!status) case(reply_pid)
-      2: begin item.code=0; hub.port_l1[PORT_NO]=1; end
+      2: begin
+        item.code=0; hub.port_l1[PORT_NO]=1;
+        hub.port_l1_besl[PORT_NO]=item.meta[5];
+        hub.port_l1_code[PORT_NO]=item.meta[3:0];
+      end
       6: item.code=32'h10;
       14: item.code=32'h30;
       default: ;
@@ -2482,18 +2515,23 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
   endtask
 
   task automatic complete_port_l1_resume();
+    realtime remaining;
     if(!hub.port_l1[PORT_NO] || hub.port_disabled[PORT_NO]) return;
     bus.clear_host_lpm();
     hub.port_l1[PORT_NO]=0;
-    hub.port_resuming[PORT_NO]=0;
+    hub.port_l1_besl[PORT_NO]=0; hub.port_l1_code[PORT_NO]=0;
     hub.port_l1_change[PORT_NO]=1;
     hub.note_hub_status_change();
+    // Report the completed exit separately from admission of new traffic.
+    remaining=bus.host_lpm_service_at-$realtime;
+    if(remaining>0.0) #(remaining);
+    hub.port_resuming[PORT_NO]=0;
   endtask
 
   task automatic resume_port_l1(input bit [3:0] hird);
     int unsigned status;
     bus.host_lpm_accepted.hird=hird;
-    bus.host_lpm_resume(0,60us,status);
+    bus.host_lpm_resume(0,60us,status,0);
     if(!status) complete_port_l1_resume();
     else hub.port_resuming[PORT_NO]=0;
   endtask
@@ -2504,8 +2542,11 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
 
   task automatic detect_port_l1_wake();
     bit qualified;
+    realtime wake_started;
+    time service_latency;
     forever begin
       wait(l1_wake_k);
+      wake_started=$realtime;
       qualified=0;
       fork
         begin #2500ns; qualified=l1_wake_k; end
@@ -2514,12 +2555,14 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
       disable fork;
       if(qualified && l1_wake_k) begin
         hub.port_resuming[PORT_NO]=1;
+        service_latency=bus.host_lpm_besl ?
+          usb20_chk_pkg::lpm_besl_latency(bus.host_lpm_accepted.hird) : 0;
         fork
           begin
-            bus.drive_l1_resume(60us);
+            bus.drive_l1_resume(60us,service_latency,wake_started,0);
             complete_port_l1_resume();
           end
-          wait(hub.port_disabled[PORT_NO] || !hub.port_l1[PORT_NO]);
+          wait(hub.port_disabled[PORT_NO] || !hub.port_resuming[PORT_NO]);
         join_any
         disable fork;
         if(hub.port_disabled[PORT_NO]) bus.idle();

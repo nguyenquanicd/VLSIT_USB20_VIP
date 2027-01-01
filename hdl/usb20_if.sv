@@ -134,17 +134,17 @@ interface usb20_if(input logic clk, rst_n);
   bit high_speed=0;
   bit hs_full_speed_term=0,hs_reset_probe=0;
   bit fs_low_speed_active=0,fs_pre_decode=0;
-  bit host_lpm_in_l1,lpm_low_speed;
-  realtime host_lpm_residency_until;
+  bit host_lpm_in_l1,lpm_low_speed,host_lpm_besl;
+  realtime host_lpm_residency_until,host_lpm_service_at;
   usb20_chk_pkg::lpm_attributes_t host_lpm_accepted;
 
   function automatic void clear_host_lpm();
     if(host_lpm_in_l1) hs_full_speed_term=0;
-    host_lpm_in_l1=0;
+    host_lpm_in_l1=0; host_lpm_besl=0;
     host_lpm_residency_until=0;
     host_lpm_accepted='0;
   endfunction
-  always @(negedge rst_n) clear_host_lpm();
+  always @(negedge rst_n) begin clear_host_lpm(); host_lpm_service_at=0; end
   task automatic finish_packet(input bit sof);
     if(high_speed) begin
       dp_out=!dp_out; dm_out=!dp_out; repeat(sof?40:8) tick();
@@ -164,7 +164,7 @@ interface usb20_if(input logic clk, rst_n);
   task automatic idle();
     dp_out='0; dm_out='0; oe='0; dp_out=1;
     hs_full_speed_term=0; hs_reset_probe=0; fs_low_speed_active=0;
-    clear_host_lpm();
+    clear_host_lpm(); host_lpm_service_at=0;
   endtask
   task automatic emit_packet_pid(input bit [3:0] pid);
     bit [7:0] pid_byte;
