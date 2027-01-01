@@ -15,6 +15,15 @@ package usb20_service_types;
     bit clear_done,stop_done,snapshot_done,reset_done;
   } tt_result_t;
 
+  function automatic bit has_hub_descriptor_layout(input logic [31:0] bytes[$]);
+    int unsigned ports;
+    if(bytes.size()<9) return 0;
+    foreach(bytes[i]) if($isunknown(bytes[i]) || bytes[i]>255) return 0;
+    ports=bytes[2];
+    return ports inside {[1:127]} && bytes[1]==8'h29 &&
+           bytes[0]==bytes.size() && bytes.size()==7+2*(ports/8+1);
+  endfunction
+
   // The producer appends bytes. The consumer advances its own cursor.
   class iso_pipe;
     logic [7:0] octets[$];

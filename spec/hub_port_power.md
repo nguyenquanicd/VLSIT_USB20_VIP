@@ -1,6 +1,6 @@
 # USB hub port power and over-current
 
-Enable the digital power model with the final argument of `configure_hub_status` before `serve`. Use a hub descriptor with ganged (0) or per-port (1) logical power switching in wHubCharacteristics. The over-current mode selects global (0), per-port (1) or no reporting (1x). The default model leaves ports powered for fixed fixtures. Managed downstream workers use DETECT_CONNECTION or AUTO_SPEED. Declared ports can be empty.
+Enable the digital power model with the third argument of `configure_hub_status` before `serve`. Use a hub descriptor with ganged (0) or per-port (1) logical power switching in wHubCharacteristics. The over-current mode selects global (0), per-port (1) or no reporting (1x). The default model leaves ports powered for fixed fixtures. Managed downstream workers use DETECT_CONNECTION or AUTO_SPEED. Declared ports can be empty.
 
 By default the ganged modes use a single circuit and per-port modes use one circuit per port. With the appropriate per-port descriptor fields, use `set_hub_port_groups(port, supply, fault)` before `serve` to map ports to shared switches and assign independent over-current circuits. The supply and fault group identifiers are port numbers used as circuit identifiers. In the example, ports 1 and 2 share VBUS but have separate over-current circuits. Complete SET_CONFIGURATION on EP0 before operating the power model.
 

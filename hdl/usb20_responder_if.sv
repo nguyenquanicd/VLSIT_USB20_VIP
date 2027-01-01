@@ -57,6 +57,9 @@ interface usb20_responder_if  (
   packet descriptors[int],in_queue[16][$];
   logic [31:0] control[$];
   localparam int HUB_DESCRIPTOR_KEY=16'h2900;
+  localparam int SET_HUB_DESCRIPTOR=7;
+  bit hub_descriptor_writable;
+  packet pending_hub_descriptor;
   int unsigned hub_status_ep,hub_port_count;
   logic [31:0] hub_status_packet[$];
   int unsigned max_packet=64,device_address,configuration,frame_number;
@@ -162,6 +165,11 @@ interface usb20_responder_if  (
   endfunction
   function automatic void apply_status();
     commit_port_action();
+    if(pending_hub_descriptor!=null) begin
+      switch_rise_time=2ms*pending_hub_descriptor.data[5];
+      descriptors[HUB_DESCRIPTOR_KEY]=pending_hub_descriptor;
+      pending_hub_descriptor=null;
+    end
     if(pending_device_test) begin
       device_test_mode=pending_device_test;
       pending_device_test=0;
@@ -258,15 +266,38 @@ interface usb20_responder_if  (
     endcase
     while(control.size()>length) void'(control.pop_back());
   endfunction
+  function automatic bit valid_hub_descriptor_update(input logic [31:0] bytes[$]);
+    packet current;
+    int unsigned mask_start;
+    current=descriptors[HUB_DESCRIPTOR_KEY];
+    if(!usb20_service_types::has_hub_descriptor_layout(bytes) ||
+       bytes[2]!=hub_port_count || bytes[4]!=current.data[4] ||
+       (bytes[3]&8'hfb)!=(current.data[3]&8'hfb) ||
+       (!hub_switch_vbus && bytes[5]) || bytes[7][0]) return 0;
+    mask_start=7+hub_port_count/8+1;
+    for(int i=mask_start;i<bytes.size();i++) if(bytes[i]!=8'hff) return 0;
+    return 1;
+  endfunction
+
   function automatic void class_data(input logic [31:0] bytes[$]);
     packet item;
     foreach(bytes[j]) control_out.push_back(bytes[j]);
     if(control_out.size()>expected_out ||
-       (bytes.size()<max_packet && control_out.size()<expected_out)) begin
+       (bytes.size()<max_packet && control_out.size()<expected_out) ||
+       (class_pending==SET_HUB_DESCRIPTOR && bytes.size()>max_packet)) begin
       stalled[0]=1; class_pending=-1;
     end else if(control_out.size()==expected_out) begin
-      item=new(); item.data=control_out;
-      if(class_pending==32) coding[write_key]=item; else reports[write_key]=item;
+      if(class_pending==SET_HUB_DESCRIPTOR) begin
+        if(!valid_hub_descriptor_update(control_out)) stalled[0]=1;
+        else begin
+          pending_hub_descriptor=new();
+          pending_hub_descriptor.data=control_out;
+          pending_hub_descriptor.count=control_out.size();
+        end
+      end else begin
+        item=new(); item.data=control_out;
+        if(class_pending==32) coding[write_key]=item; else reports[write_key]=item;
+      end
       class_pending=-1;
     end
   endfunction
@@ -340,12 +371,10 @@ interface usb20_responder_if  (
                                                input bit switch_vbus=1);
     packet descriptor;
     int unsigned count,bitmap_bytes;
-    if(running || configuration || ep<1 || ep>15 || bytes.size()<9) return 0;
-    foreach(bytes[i]) if($isunknown(bytes[i]) || bytes[i]>255) return 0;
+    if(running || configuration || ep<1 || ep>15 ||
+       !usb20_service_types::has_hub_descriptor_layout(bytes)) return 0;
     count=bytes[2];
     bitmap_bytes=count/8+1;
-    if(count<1 || count>127 || bytes[1]!=8'h29 ||
-       bytes[0]!=bytes.size() || bytes.size()!=7+2*bitmap_bytes) return 0;
     if(model_power && bytes[3][1]) return 0;
     if(!switch_vbus) begin
       if(!model_power || !self_powered || bytes[5] || bytes[3][4]) return 0;
@@ -394,6 +423,15 @@ interface usb20_responder_if  (
           stalled[0]=1;
         else foreach(descriptors[HUB_DESCRIPTOR_KEY].data[i])
           if(i<length) control.push_back(descriptors[HUB_DESCRIPTOR_KEY].data[i]);
+      end
+      16'h2007: begin
+        if(!hub_descriptor_writable || !configuration || setup[2] || setup[3]!=8'h29 ||
+           !descriptors.exists(HUB_DESCRIPTOR_KEY) ||
+           length!=descriptors[HUB_DESCRIPTOR_KEY].data.size()) stalled[0]=1;
+        else begin
+          class_pending=SET_HUB_DESCRIPTOR;
+          expected_out=length;
+        end
       end
       16'ha000: begin
         if(setup[2] || setup[3] || length!=4) stalled[0]=1;
@@ -1144,7 +1182,8 @@ interface usb20_responder_if  (
     reset_hub_power();
     foreach(recovery_until[i]) recovery_until[i]=0;
     foreach(port_work[i]) while(port_work[i].try_get(stale)) begin end
-    control_out.delete(); class_pending=-1; translated.delete(); partial_iso.delete();
+    control_out.delete(); class_pending=-1; pending_hub_descriptor=null;
+    translated.delete(); partial_iso.delete();
     pending_interface=-1; interfaces.configure(0); update_types();
     pending_configuration=-1; pending_halt=-1; halt_in=0; halt_out=0;
     pending_remote_wakeup=-1; remote_wakeup_enabled=0; fs_wakeup_busy=0;
@@ -1238,6 +1277,11 @@ interface usb20_responder_if  (
         return;
       end
       if(ep==0) begin
+        if(class_pending==SET_HUB_DESCRIPTOR) begin
+          stalled[0]=1; class_pending=-1; control_out.delete();
+          send_packet(14,{});
+          return;
+        end
         payload.delete(); n=control.size()<max_packet?control.size():max_packet;
         for(int i=0;i<n;i++) payload.push_back(control[i]);
       end else begin
@@ -1287,7 +1331,8 @@ interface usb20_responder_if  (
       if(pid==13) begin
         if(ep || payload.size()!=8 || info[0]!=3) return;
         in_toggle[0]=1; out_toggle[0]=1; stalled[0]=0; control.delete(); pending_address=-1;
-        class_pending=-1; control_out.delete(); pending_configuration=-1; pending_halt=-1;
+        class_pending=-1; control_out.delete(); pending_hub_descriptor=null;
+        pending_configuration=-1; pending_halt=-1;
         pending_remote_wakeup=-1;
         pending_interface=-1;
         pending_port_action=PORT_ACTION_NONE; pending_device_test=0;
@@ -1365,6 +1410,12 @@ interface usb20_responder_if  (
           duplicate_out[ep]++; send_packet(2,{}); return;
         end
         if(ep && (ping_busy[ep] || full_out(ep))) begin send_packet(10,{}); return; end
+        if(!ep && pending_hub_descriptor!=null) begin
+          // The toggle check above handles replay of the final data packet.
+          pending_hub_descriptor=null; stalled[0]=1;
+          send_packet(14,{});
+          return;
+        end
         if(!ep && class_pending>=0) begin
           class_data(payload);
           if(stalled[0]) begin send_packet(14,{}); return; end

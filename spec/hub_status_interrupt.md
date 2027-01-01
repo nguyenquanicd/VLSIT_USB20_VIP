@@ -1,6 +1,6 @@
 # USB 2.0 hub port wake and status interrupt
 
-Enable `high_speed` and `split_hub` on the responder and set `hub_address` to the address used by the host. Call `configure_hub_status` before `serve` with the interrupt IN endpoint number and hub class descriptor bytes. The function checks the descriptor length, type, port count and the attachment range. Reserve that IN endpoint for status. If the configuration uses a configuration descriptor, declare the same interrupt endpoint and a maximum packet size large enough for the bitmap. The host can read the hub descriptor through the class GET_DESCRIPTOR request. Device and configuration descriptors remain fixture inputs.
+Enable `high_speed` and `split_hub` on the responder and set `hub_address` to the address used by the host. Call `configure_hub_status` before `serve` with the interrupt IN endpoint number and hub class descriptor bytes. The function checks the descriptor length, type, port count and the attachment range. Reserve that IN endpoint for status. If the configuration uses a configuration descriptor, declare the same interrupt endpoint and a maximum packet size large enough for the bitmap. The host can read the hub descriptor through the class GET_DESCRIPTOR request. Device and configuration descriptors remain fixture inputs. The optional [Set Hub Descriptor request](hub_descriptor_update.md) can update the hub descriptor through EP0.
 
 | Event | Hub behavior |
 |---|---|

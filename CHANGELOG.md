@@ -199,3 +199,7 @@ See [Host control and recovery of USB 2.0 transaction translators](spec/host_tt_
 ## Self-powered hubs with unswitched USB VBUS
 
 See [unswitched VBUS profile](spec/hub_unswitched_power.md). Runtime qualification remains NOT_RUN.
+
+## USB 2.0 Set Hub Descriptor
+
+See [Set Hub Descriptor over USB 2.0 EP0](spec/hub_descriptor_update.md). Runtime qualification remains NOT_RUN.

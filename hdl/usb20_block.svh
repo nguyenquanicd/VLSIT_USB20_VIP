@@ -385,6 +385,16 @@ task automatic control_request(input int unsigned addr,input bit [63:0] setup_by
 endtask
 
 
+task automatic set_hub_descriptor(input bit [6:0] addr,input int unsigned max_packet,
+    input logic [31:0] descriptor[$],output bit ok);
+  logic [31:0] data[$];
+  ok=0;
+  if(host_low_speed || (high_speed ? max_packet!=64 : !(max_packet inside {8,16,32,64})) ||
+     !usb20_service_types::has_hub_descriptor_layout(descriptor)) return;
+  data=descriptor;
+  control_request(addr,{16'(descriptor.size()),16'h0000,16'h2900,16'h0720},max_packet,data,ok);
+endtask
+
 // Manage one TT on the exclusive upstream host link at a scheduling boundary.
 task automatic hub_tt_control(input usb20_service_types::tt_action_t action,
     input usb20_service_types::tt_request_t request,
