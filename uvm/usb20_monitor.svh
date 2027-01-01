@@ -118,6 +118,21 @@ class usb20_bulk_event extends uvm_sequence_item;
   endfunction
 endclass
 
+
+class usb20_synch_frame_event extends uvm_sequence_item;
+  bit [6:0] address;
+  bit [7:0] endpoint_address;
+  bit [10:0] frame_number;
+  `uvm_object_utils_begin(usb20_synch_frame_event)
+    `uvm_field_int(address,UVM_DEFAULT)
+    `uvm_field_int(endpoint_address,UVM_DEFAULT)
+    `uvm_field_int(frame_number,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="usb20_synch_frame_event");
+    super.new(name);
+  endfunction
+endclass
+
 class usb20_monitor extends uvm_monitor;
   `uvm_component_utils(usb20_monitor)
   usb20_cfg cfg;
@@ -125,6 +140,7 @@ class usb20_monitor extends uvm_monitor;
   typedef usb20_transfer transfer_t;
   uvm_analysis_port #(transfer_t) transfers,internal_ap;
   uvm_analysis_port #(usb20_bulk_event) bulk_events;
+  uvm_analysis_port #(usb20_synch_frame_event) synch_frames;
   usb20_bulk_event transaction;
   bit expected_toggle[bit [11:0]];
   bit ignore_split;
@@ -211,9 +227,96 @@ class usb20_monitor extends uvm_monitor;
       default: control_step=0;
     endcase
   endfunction
+  typedef enum {SYNC_IDLE,SYNC_SETUP_DATA,SYNC_SETUP_ACK,SYNC_IN_DATA,SYNC_IN_ACK,
+                SYNC_OUT_DATA,SYNC_OUT_ACK} sync_step_t;
+  sync_step_t synch_step=SYNC_IDLE;
+  bit [6:0] synch_address;
+  bit [7:0] synch_endpoint;
+  bit [10:0] synch_reply;
+  usb20_synch_frame_event synch_pending[bit [6:0]];
+  bit synch_data_acked[bit [6:0]];
+
+  function void observe_synch_frame(transfer_t pkt);
+    if(pkt.malformed || pkt.aborted_by_reset) begin
+      synch_step=SYNC_IDLE;
+      return;
+    end
+    if(pkt.pid==5) return;
+    if(pkt.pid inside {1,4,8,9,13}) begin
+      synch_step=SYNC_IDLE;
+      if(pkt.pid==8 || pkt.endpoint || ignore_split) return;
+      synch_address=pkt.address;
+      if(pkt.pid==13) begin
+        synch_pending.delete(synch_address);
+        synch_data_acked.delete(synch_address);
+        synch_step=SYNC_SETUP_DATA;
+      end else if(synch_pending.exists(synch_address)) begin
+        if(pkt.pid==9) synch_step=SYNC_IN_DATA;
+        else if(pkt.pid==1 && synch_data_acked[synch_address])
+          synch_step=SYNC_OUT_DATA;
+      end
+      return;
+    end
+    case(synch_step)
+      SYNC_SETUP_DATA: begin
+        synch_step=SYNC_IDLE;
+        if(pkt.pid==3 && pkt.words.size()==8 &&
+           pkt.words[0]===32'h82 && pkt.words[1]===32'h0c &&
+           pkt.words[2]===0 && pkt.words[3]===0 && pkt.words[5]===0 &&
+           pkt.words[6]===2 && pkt.words[7]===0 &&
+           !$isunknown(pkt.words[4]) && (pkt.words[4] & 32'hffff_ff70)==0 &&
+           pkt.words[4][3:0]!=0) begin
+          synch_endpoint=pkt.words[4][7:0];
+          synch_step=SYNC_SETUP_ACK;
+        end
+      end
+      SYNC_SETUP_ACK: begin
+        if(pkt.pid==2) begin
+          usb20_synch_frame_event entry;
+          entry=usb20_synch_frame_event::type_id::create("synch_frame");
+          entry.address=synch_address;
+          entry.endpoint_address=synch_endpoint;
+          synch_pending[synch_address]=entry;
+          synch_data_acked[synch_address]=0;
+        end
+        synch_step=SYNC_IDLE;
+      end
+      SYNC_IN_DATA: begin
+        synch_step=SYNC_IDLE;
+        if(pkt.pid==11 && pkt.words.size()==2 && !$isunknown({pkt.words[0],pkt.words[1]}) &&
+           pkt.words[0]<=255 && pkt.words[1]<=7) begin
+          synch_reply={pkt.words[1][2:0],pkt.words[0][7:0]};
+          synch_step=SYNC_IN_ACK;
+        end else if(pkt.pid==14) begin
+          synch_pending.delete(synch_address);
+          synch_data_acked.delete(synch_address);
+        end
+      end
+      SYNC_IN_ACK: begin
+        if(pkt.pid==2) begin
+          synch_pending[synch_address].frame_number=synch_reply;
+          synch_data_acked[synch_address]=1;
+        end
+        synch_step=SYNC_IDLE;
+      end
+      SYNC_OUT_DATA: synch_step=(pkt.pid==11 && !pkt.words.size())?SYNC_OUT_ACK:SYNC_IDLE;
+      SYNC_OUT_ACK: begin
+        if(pkt.pid==2 && cfg.en_monitor_ap)
+          synch_frames.write(synch_pending[synch_address]);
+        if(pkt.pid inside {2,14}) begin
+          synch_pending.delete(synch_address);
+          synch_data_acked.delete(synch_address);
+        end
+        synch_step=SYNC_IDLE;
+      end
+      default: ;
+    endcase
+  endfunction
+
   function void observe_bulk(transfer_t pkt);
     bit [11:0] key;
     bit rd,expected;
+    observe_synch_frame(pkt);
     if(pkt.aborted_by_reset || pkt.malformed) begin
       control_step=0; ignore_split=0; finish_bulk(1); return;
     end
@@ -301,6 +404,7 @@ class usb20_monitor extends uvm_monitor;
     super.new(name,parent); transfers=new("transfers",this);
     internal_ap=new("internal_ap",this);
     bulk_events=new("bulk_events",this);
+    synch_frames=new("synch_frames",this);
     outstanding_ap=new("outstanding_ap",this); samples=new("samples",this);
   endfunction
   task run_phase(uvm_phase phase);
@@ -315,6 +419,7 @@ class usb20_monitor extends uvm_monitor;
         if(!in_reset) begin
           terminate_partial(1); finish_bulk(1); expected_toggle.delete(); ignore_split=0;
           staged.delete(); control_step=0;
+          synch_pending.delete(); synch_data_acked.delete(); synch_step=SYNC_IDLE;
           foreach(interfaces[a]) interfaces[a].configure(0);
         end
         in_reset=1; continue;

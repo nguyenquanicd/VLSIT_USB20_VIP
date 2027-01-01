@@ -47,3 +47,7 @@ See [Suspend and resume direct USB High-speed links without retraining](hs_suspe
 ## High-speed remote wakeup
 
 See [Support device initiated remote wakeup on direct USB High-speed links](hs_remote_wakeup.md). Runtime qualification remains NOT_RUN.
+
+## Isochronous synchronization
+
+See [SYNCH_FRAME](synch_frame.md) for implicit isochronous pattern alignment at classic frame boundaries.

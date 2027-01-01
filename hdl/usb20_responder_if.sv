@@ -63,6 +63,48 @@ interface usb20_responder_if  (
   int unsigned hub_status_ep,hub_port_count;
   logic [31:0] hub_status_packet[$];
   int unsigned max_packet=64,device_address,configuration,frame_number;
+  // One opt-in implicit pattern anchor per direction and endpoint.
+  bit [15:0] synch_frame_in,synch_frame_out;
+  bit [31:0] synch_anchor_valid;
+  bit [10:0] synch_anchor[32],synch_last_frame;
+  bit synch_sof_seen;
+
+  function automatic bit supports_synch_frame(input bit [7:0] endpoint_address);
+    bit [3:0] ep;
+    ep=endpoint_address[3:0];
+    return configuration!=0 && ep!=0 && endpoint_address[6:4]==0 &&
+           interfaces.enabled(endpoint_address[7],ep) &&
+           (endpoint_address[7]?(iso_in[ep] && synch_frame_in[ep]):
+                                (iso_out[ep] && synch_frame_out[ep]));
+  endfunction
+
+  function automatic bit rearm_synch_frame(input bit [7:0] endpoint_address);
+    if(!supports_synch_frame(endpoint_address)) return 0;
+    synch_anchor_valid[{endpoint_address[7],endpoint_address[3:0]}]=0;
+    return 1;
+  endfunction
+
+  function automatic void track_synch_sof(input bit [10:0] frame);
+    bit boundary;
+    // Eight HS SOFs share the classic frame number. Initial attachment may
+    // occur mid-frame, so start capturing after the first change.
+    boundary=synch_sof_seen ? frame!=synch_last_frame : !high_speed;
+    synch_last_frame=frame;
+    synch_sof_seen=1;
+    if(!boundary) return;
+    for(int ep=1;ep<16;ep++) begin
+      for(int dir=0;dir<2;dir++) begin
+        bit [4:0] index;
+        index={1'(dir),4'(ep)};
+        if(!synch_anchor_valid[index] && supports_synch_frame({1'(dir),3'b000,4'(ep)}))
+          begin
+            synch_anchor[index]=frame;
+            synch_anchor_valid[index]=1;
+          end
+      end
+    end
+  endfunction
+
   int pending_address;
   bit [15:0] in_toggle,out_toggle,stalled;
   bit [15:0] iso_in=0,iso_out=0;
@@ -177,6 +219,7 @@ interface usb20_responder_if  (
     if(pending_address>=0) begin device_address=pending_address; pending_address=-1; end
     if(pending_configuration>=0) begin
       configuration=pending_configuration; pending_configuration=-1;
+      synch_anchor_valid=0;
       remote_wakeup_enabled=0;
       interfaces.configure(configuration);
       update_types();
@@ -189,6 +232,7 @@ interface usb20_responder_if  (
     if(pending_interface>=0) begin
       bit [31:0] changed;
       changed=interfaces.switch_to(pending_interface,pending_alt);
+      synch_anchor_valid &= ~changed;
       if(hub_status_ep && changed[16+hub_status_ep]) hub_status_packet.delete();
       pending_interface=-1;
       update_types();
@@ -1157,6 +1201,7 @@ interface usb20_responder_if  (
     packet stale;
     iso_boundary(1);
     saved_token=0; frame_seen=0; translating.delete();
+    synch_anchor_valid=0; synch_sof_seen=0; synch_last_frame=0;
     repeater_sof_seen=0; repeater_timer_locked=0; repeater_return_cutoff=0;
     fs_pre_active=0; fs_pre_payload=0;
     fs_eof_eop_oe=0; fs_eof_eop_j=0;
@@ -1239,6 +1284,7 @@ interface usb20_responder_if  (
     pid=info[0]; ep=payload[0][10:7];
     if(split_hub && high_speed && pid==8) begin split_service(payload[0]); return; end
     if(pid==5) begin
+      track_synch_sof(payload[0][10:0]);
       iso_boundary(1);
       if(hub_class_active()) accept_sof(payload[0][10:0],sop);
       else frame_number=payload[0];
@@ -1368,6 +1414,15 @@ interface usb20_responder_if  (
             if(payload[0]!=1 || payload[3] || payload[5] || payload[6] || payload[7] ||
                !interfaces.supports(payload[4],payload[2])) stalled[0]=1;
             else begin pending_interface=payload[4]; pending_alt=payload[2]; end
+          end
+          12: begin
+            bit [4:0] index;
+            index={payload[4][7],payload[4][3:0]};
+            if(payload[0]!==8'h82 || payload[2] || payload[3] || payload[5] ||
+               payload[6]!==2 || payload[7] ||
+               !supports_synch_frame(payload[4][7:0]) || !synch_anchor_valid[index])
+              stalled[0]=1;
+            else control='{32'(synch_anchor[index][7:0]),32'(synch_anchor[index][10:8])};
           end
           1,3: begin
             int endpoint;

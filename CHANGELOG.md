@@ -203,3 +203,7 @@ See [unswitched VBUS profile](spec/hub_unswitched_power.md). Runtime qualificati
 ## USB 2.0 Set Hub Descriptor
 
 See [Set Hub Descriptor over USB 2.0 EP0](spec/hub_descriptor_update.md). Runtime qualification remains NOT_RUN.
+
+## USB SYNCH_FRAME
+
+Request, report and observe per-endpoint implicit pattern anchors on full- and high-speed links. See [SYNCH_FRAME](spec/synch_frame.md).

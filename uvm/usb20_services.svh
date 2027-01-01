@@ -982,6 +982,48 @@ endclass
 typedef usb20_service_seq #(usb20_get_interface_cmd) usb20_get_interface_seq;
 
 
+class usb20_get_synch_frame_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_get_synch_frame_cmd)
+  bit [6:0] p_addr; // input
+  byte unsigned p_endpoint_address; // input
+  int unsigned p_mps; // input
+  bit [10:0] p_frame; // output
+  int unsigned p_status; // output
+  function new(string name="usb20_get_synch_frame_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_get_synch_frame_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_addr=src.p_addr;
+    p_endpoint_address=src.p_endpoint_address;
+    p_mps=src.p_mps;
+    p_frame=src.p_frame;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_get_synch_frame_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_addr!==other.p_addr) return 0;
+    if(p_endpoint_address!==other.p_endpoint_address) return 0;
+    if(p_mps!==other.p_mps) return 0;
+    if(p_frame!==other.p_frame) return 0;
+    if(p_status!==other.p_status) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.get_synch_frame(p_addr,
+      p_endpoint_address,
+      p_mps,
+      p_frame,
+      p_status);
+    status=p_status;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_get_synch_frame_cmd) usb20_get_synch_frame_seq;
+
+
 class usb20_enumerate_configurations_cmd extends usb20_service_item;
   `uvm_object_utils(usb20_enumerate_configurations_cmd)
   bit [6:0] p_new_addr; // input

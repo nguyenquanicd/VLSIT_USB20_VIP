@@ -1209,6 +1209,21 @@ task automatic get_interface(input bit [6:0] addr,input byte unsigned number,
 endtask
 
 
+task automatic get_synch_frame(input bit [6:0] addr,input byte unsigned endpoint_address,
+    input int unsigned mps,output bit [10:0] frame,output int unsigned status);
+  bit ok;
+  logic [31:0] data[$];
+  status=1; frame=0;
+  if(!addr || host_low_speed || endpoint_address[6:4]!=0 || !endpoint_address[3:0] ||
+     (high_speed?mps!=64:!(mps inside {8,16,32,64}))) return;
+  control_request(addr,{16'd2,8'b0,endpoint_address,32'h0000_0c82},mps,data,ok);
+  status=2;
+  if(!ok || data.size()!=2 || $isunknown({data[0],data[1]}) ||
+     data[0]>255 || data[1]>7) return;
+  frame={data[1][2:0],data[0][7:0]};
+  status=0;
+endtask
+
 // Select by bConfigurationValue. Zero returns the device to Address state.
 task automatic select_configuration(input bit [6:0] addr,input byte unsigned value,
   input int unsigned mps,output int unsigned status);
