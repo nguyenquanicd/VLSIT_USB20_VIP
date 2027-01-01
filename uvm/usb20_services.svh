@@ -1120,6 +1120,41 @@ endclass
 typedef usb20_service_seq #(usb20_enumerate_configurations_cmd) usb20_enumerate_configurations_seq;
 
 
+class usb20_discover_lpm_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_discover_lpm_cmd)
+  bit [6:0] p_addr;
+  int unsigned p_mps;
+  usb20_chk_pkg::lpm_capability_t p_capability;
+  logic [31:0] p_bos[$];
+  int unsigned p_status;
+
+  function new(string name="usb20_discover_lpm_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_discover_lpm_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_addr=src.p_addr;
+    p_mps=src.p_mps;
+    p_capability=src.p_capability;
+    p_bos=src.p_bos;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_discover_lpm_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    return p_addr==other.p_addr && p_mps==other.p_mps &&
+           p_capability===other.p_capability && p_bos===other.p_bos &&
+           p_status==other.p_status && super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.discover_lpm_capability(p_addr,p_mps,p_capability,p_bos,p_status);
+    status=p_status;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_discover_lpm_cmd) usb20_discover_lpm_seq;
+
 class usb20_discover_other_speed_cmd extends usb20_service_item;
   `uvm_object_utils(usb20_discover_other_speed_cmd)
   bit [6:0] p_addr;

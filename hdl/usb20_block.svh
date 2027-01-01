@@ -1340,6 +1340,46 @@ task automatic read_configuration_set(input bit [6:0] addr,input int unsigned mp
   status=0;
 endtask
 
+task automatic discover_lpm_capability(input bit [6:0] addr,input int unsigned mps,
+    output usb20_chk_pkg::lpm_capability_t capability,output logic [31:0] bos[$],
+    output int unsigned status);
+  usb20_chk_pkg::lpm_capability_t parsed;
+  logic [31:0] device[$],header[$],body_q[$];
+  bit ok;
+  bit [15:0] version,total;
+  capability='0; bos.delete(); status=1;
+  if(rst_n!==1 || !addr || fs_low_speed_active || !(mps inside {8,16,32,64}) ||
+     (high_speed && mps!=64)) return;
+  status=2;
+  control_request(addr,64'h0008_0000_0100_0680,mps,device,ok);
+  if(!ok) return;
+  status=3;
+  if(device.size()!=8) return;
+  foreach(device[i]) if($isunknown(device[i]) || device[i]>255) return;
+  if(device[0]!=18 || device[1]!=1 || device[7]!=mps) return;
+  version={device[3][7:0],device[2][7:0]};
+  capability.bcd_usb=version;
+  if(version<16'h0201) begin status=0; return; end
+
+  status=2;
+  control_request(addr,64'h0005_0000_0f00_0680,mps,header,ok);
+  if(!ok) return;
+  status=3;
+  if(header.size()!=5) return;
+  foreach(header[i]) if($isunknown(header[i]) || header[i]>255) return;
+  total={header[3][7:0],header[2][7:0]};
+  if(header[0]!=5 || header[1]!=8'h0f || total<5) return;
+  status=2;
+  control_request(addr,{total,16'b0,16'h0f00,16'h0680},mps,body_q,ok);
+  if(!ok) return;
+  status=3;
+  if(body_q.size()!=int'(total)) return;
+  foreach(header[i]) if(body_q[i]!==header[i]) return;
+  if(!usb20_chk_pkg::decode_lpm_bos(body_q,parsed)) return;
+  parsed.bcd_usb=version;
+  capability=parsed; bos=body_q; status=0;
+endtask
+
 task automatic discover_other_speed(input bit [6:0] addr,input int unsigned mps,
     output logic [31:0] qualifier[$],descriptors[$],output int unsigned lengths[$],
     output byte unsigned values[$],output int unsigned status);
@@ -1354,7 +1394,7 @@ task automatic discover_other_speed(input bit [6:0] addr,input int unsigned mps,
   status=3;
   if(qualifier.size()!=10) return;
   foreach(qualifier[i]) if($isunknown(qualifier[i]) || qualifier[i]>255) return;
-  if(qualifier[0]!=10 || qualifier[1]!=6 || qualifier[2]!=0 || qualifier[3]!=2 ||
+  if(qualifier[0]!=10 || qualifier[1]!=6 || {qualifier[3][7:0],qualifier[2][7:0]}<16'h0200 ||
      qualifier[9]!=0 || !qualifier[8] ||
      !(qualifier[7] inside {8,16,32,64}) || (!high_speed && qualifier[7]!=64)) return;
   read_configuration_set(addr,mps,7,qualifier[8][7:0],staged,

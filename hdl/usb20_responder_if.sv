@@ -60,7 +60,7 @@ interface usb20_responder_if  (
   packet speed_configuration[bit [8:0]],speed_configuration_by_value[bit [8:0]];
   int unsigned speed_config_count[2];
   logic [31:0] control[$];
-  localparam int HUB_DESCRIPTOR_KEY=16'h2900;
+  localparam int HUB_DESCRIPTOR_KEY=16'h2900, BOS_DESCRIPTOR_KEY=16'h0f00;
   localparam int SET_HUB_DESCRIPTOR=7;
   bit hub_descriptor_writable;
   packet pending_hub_descriptor;
@@ -215,7 +215,7 @@ interface usb20_responder_if  (
   function automatic bit valid_speed_device(input logic [31:0] bytes[$],input bit hs);
     if(bytes.size()!=18) return 0;
     foreach(bytes[i]) if($isunknown(bytes[i]) || bytes[i]>255) return 0;
-    return bytes[0]==18 && bytes[1]==1 && bytes[2]==0 && bytes[3]==2 &&
+    return bytes[0]==18 && bytes[1]==1 && {bytes[3][7:0],bytes[2][7:0]}>=16'h0200 &&
            bytes[17]!=0 && (hs?bytes[7]==64:(bytes[7] inside {8,16,32,64}));
   endfunction
 
@@ -269,6 +269,35 @@ interface usb20_responder_if  (
       default: ;
     endcase
     return null;
+  endfunction
+
+  function automatic bit install_bos_descriptor(input logic [31:0] bytes[$]);
+    usb20_chk_pkg::lpm_capability_t capability;
+    packet descriptor;
+    if(running || !usb20_chk_pkg::decode_lpm_bos(bytes,capability)) return 0;
+    descriptor=new();
+    descriptor.data=bytes;
+    descriptor.count=bytes.size();
+    descriptors[BOS_DESCRIPTOR_KEY]=descriptor;
+    return 1;
+  endfunction
+
+  function automatic bit configure_lpm_bos(input logic [31:0] attributes=32'h2);
+    if($isunknown(attributes) || !attributes[1]) return 0;
+    return install_bos_descriptor('{5,15,12,0,1,7,16,2,
+                                    32'(attributes[7:0]),32'(attributes[15:8]),
+                                    32'(attributes[23:16]),32'(attributes[31:24])});
+  endfunction
+
+  function automatic bit bos_available();
+    packet device;
+    if(dual_speed_descriptors) device=speed_device[high_speed];
+    else if(descriptors.exists(16'h0100)) device=descriptors[16'h0100];
+    if(device==null || !descriptors.exists(BOS_DESCRIPTOR_KEY)) return 0;
+    if(device.data.size()<4 || descriptors[BOS_DESCRIPTOR_KEY]==null) return 0;
+    if($isunknown({device.data[2],device.data[3]}) ||
+       device.data[2]>255 || device.data[3]>255) return 0;
+    return {device.data[3][7:0],device.data[2][7:0]}>=16'h0201;
   endfunction
 
   function automatic void select_speed_profile();
@@ -1476,7 +1505,12 @@ interface usb20_responder_if  (
           6: begin
             int key,length;
             key=payload[3]*256+payload[2]; length=payload[6]+256*payload[7];
-            if(dual_speed_descriptors && (payload[3] inside {1,2,6,7})) begin
+            if(payload[3]==8'h0f) begin
+              if(payload[0]!=8'h80 || payload[2] || payload[4] || payload[5] || !bos_available())
+                stalled[0]=1;
+              else foreach(descriptors[BOS_DESCRIPTOR_KEY].data[i])
+                if(i<length) control.push_back(descriptors[BOS_DESCRIPTOR_KEY].data[i]);
+            end else if(dual_speed_descriptors && (payload[3] inside {1,2,6,7})) begin
               packet desc;
               desc=speed_descriptor(payload[3],payload[2]);
               if(desc==null || payload[0]!=8'h80 || payload[4] || payload[5]) stalled[0]=1;

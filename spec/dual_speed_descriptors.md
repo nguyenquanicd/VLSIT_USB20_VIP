@@ -2,7 +2,7 @@
 
 Before `usb20_responder_if.serve()`, call `configure_dual_speed(fs_device, hs_device)` with two complete USB 2.0 Device descriptors. Upload each speed's configurations with `add_speed_configuration(hs, index, bytes)`. Configuration inputs use descriptor type 2. Register consecutive indices starting at zero until each speed's declared configuration count is complete. These methods return one on success. Continue using the existing USB link speed, reset and chirp settings.
 
-The Device descriptors must have the same vendor, product, release and string indices. The class, subclass, protocol, EP0 packet size and configuration count may differ. Use 64 bytes for HS EP0 and 8, 16, 32 or 64 bytes for FS EP0. Each speed may reuse configuration values from the other speed. Within each speed, configuration values must be unique.
+The Device descriptors must have the same vendor, product, release and string indices. The class, subclass, protocol, EP0 packet size and configuration count may differ. Use 64 bytes for HS EP0 and 8, 16, 32 or 64 bytes for FS EP0. Set bcdUSB to 0201h or newer on any speed profile that advertises [BOS capabilities](lpm.md#bos-capability-advertisement-and-discovery). Each speed may reuse configuration values from the other speed. Within each speed, configuration values must be unique.
 
 | GET_DESCRIPTOR type | Responder data |
 | --- | --- |
