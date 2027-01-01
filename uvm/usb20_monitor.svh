@@ -12,7 +12,7 @@ class usb20_transfer extends uvm_sequence_item;
   logic [18:0] split_token;
   logic [15:0] crc;
   bit high_speed;
-  bit driven;
+  bit driven,extended_token;
   string reason;
   `uvm_object_utils(usb20_transfer)
   virtual function void do_copy(uvm_object rhs);
@@ -35,7 +35,7 @@ class usb20_transfer extends uvm_sequence_item;
     split_token=source.split_token;
     crc=source.crc;
     high_speed=source.high_speed;
-    driven=source.driven;
+    driven=source.driven; extended_token=source.extended_token;
     reason=source.reason;
   endfunction
   virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
@@ -49,7 +49,7 @@ class usb20_transfer extends uvm_sequence_item;
     if(split_token!==other.split_token) return 0;
     if(crc!==other.crc) return 0;
     if(high_speed!==other.high_speed) return 0;
-    if(driven!==other.driven) return 0;
+    if(driven!==other.driven || extended_token!=other.extended_token) return 0;
     return 1;
   endfunction
   virtual function string convert2string();
@@ -67,7 +67,7 @@ class usb20_transfer extends uvm_sequence_item;
     text={text,$sformatf(" split_token=%0h",split_token)};
     text={text,$sformatf(" crc=%0h",crc)};
     text={text,$sformatf(" high_speed=%0h",high_speed)};
-    text={text,$sformatf(" driven=%0h",driven)};
+    text={text,$sformatf(" driven=%0h extended_token=%0b",driven,extended_token)};
     text={text," ",reason};
     return text;
   endfunction
@@ -87,6 +87,7 @@ class usb20_transfer extends uvm_sequence_item;
     recorder.record_field("crc",crc,$bits(crc),UVM_HEX);
     recorder.record_field("high_speed",high_speed,$bits(high_speed),UVM_HEX);
     recorder.record_field("driven",driven,$bits(driven),UVM_HEX);
+    recorder.record_field("extended_token",extended_token,1,UVM_BIN);
     recorder.record_string("reason",reason);
   endfunction
   function new(string name="usb20_transfer");
@@ -133,6 +134,31 @@ class usb20_synch_frame_event extends uvm_sequence_item;
   endfunction
 endclass
 
+class usb20_lpm_event extends uvm_sequence_item;
+  bit [6:0] address;
+  bit [3:0] endpoint,response_pid;
+  usb20_chk_pkg::lpm_attributes_t attributes;
+  time started,finished;
+  bit high_speed,has_attributes,has_response,malformed,timed_out,aborted_by_reset;
+  `uvm_object_utils_begin(usb20_lpm_event)
+    `uvm_field_int(address,UVM_DEFAULT)
+    `uvm_field_int(endpoint,UVM_DEFAULT)
+    `uvm_field_int(response_pid,UVM_DEFAULT)
+    `uvm_field_int(attributes,UVM_DEFAULT)
+    `uvm_field_int(started,UVM_DEFAULT)
+    `uvm_field_int(finished,UVM_DEFAULT)
+    `uvm_field_int(high_speed,UVM_DEFAULT)
+    `uvm_field_int(has_attributes,UVM_DEFAULT)
+    `uvm_field_int(has_response,UVM_DEFAULT)
+    `uvm_field_int(malformed,UVM_DEFAULT)
+    `uvm_field_int(timed_out,UVM_DEFAULT)
+    `uvm_field_int(aborted_by_reset,UVM_DEFAULT)
+  `uvm_object_utils_end
+  function new(string name="usb20_lpm_event");
+    super.new(name);
+  endfunction
+endclass
+
 class usb20_monitor extends uvm_monitor;
   `uvm_component_utils(usb20_monitor)
   usb20_cfg cfg;
@@ -141,6 +167,10 @@ class usb20_monitor extends uvm_monitor;
   uvm_analysis_port #(transfer_t) transfers,internal_ap;
   uvm_analysis_port #(usb20_bulk_event) bulk_events;
   uvm_analysis_port #(usb20_synch_frame_event) synch_frames;
+  uvm_analysis_port #(usb20_lpm_event) lpm_events;
+  usb20_lpm_event pending_lpm;
+  bit lpm_token_driven;
+  longint unsigned lpm_cycle;
   usb20_bulk_event transaction;
   bit expected_toggle[bit [11:0]];
   bit ignore_split;
@@ -313,6 +343,57 @@ class usb20_monitor extends uvm_monitor;
     endcase
   endfunction
 
+  function void finish_lpm(input bit invalid,input bit expired=0,input bit reset=0);
+    usb20_lpm_event event_data;
+    if(pending_lpm==null) return;
+    event_data=pending_lpm;
+    pending_lpm=null;
+    event_data.malformed=invalid;
+    event_data.timed_out=expired;
+    event_data.aborted_by_reset=reset;
+    event_data.finished=$time;
+    if(cfg.en_monitor_ap) lpm_events.write(event_data);
+  endfunction
+
+  function bit observe_lpm(transfer_t pkt);
+    if(!cfg.monitor_lpm) return 0;
+    if(pending_lpm!=null && pkt.aborted_by_reset) begin
+      finish_lpm(0,0,1);
+      return 0;
+    end
+    if(pkt.extended_token) begin
+      if(pending_lpm==null) return 1;
+      if(pkt.malformed || pkt.driven!=lpm_token_driven || pkt.high_speed!=pending_lpm.high_speed)
+        finish_lpm(1);
+      else begin
+        pending_lpm.attributes=usb20_chk_pkg::lpm_attributes_t'(pkt.frame_number);
+        pending_lpm.has_attributes=1;
+        lpm_cycle=cycle_count;
+      end
+      return 1;
+    end
+    if(pending_lpm!=null) begin
+      if(!pkt.malformed && pending_lpm.has_attributes &&
+         pkt.high_speed==pending_lpm.high_speed && (pkt.pid inside {2,6,14})) begin
+        pending_lpm.has_response=1;
+        pending_lpm.response_pid=pkt.pid;
+        finish_lpm(0);
+        return 1;
+      end
+      finish_lpm(1);
+    end
+    if(pkt.pid!==usb20_chk_pkg::EXT_PID || pkt.malformed || pkt.aborted_by_reset) return 0;
+    finish_bulk(1); control_step=0; synch_step=SYNC_IDLE; ignore_split=0;
+    pending_lpm=usb20_lpm_event::type_id::create("lpm");
+    pending_lpm.address=pkt.address;
+    pending_lpm.endpoint=pkt.endpoint;
+    pending_lpm.high_speed=pkt.high_speed;
+    pending_lpm.started=pkt.started;
+    lpm_token_driven=pkt.driven;
+    lpm_cycle=cycle_count;
+    return 1;
+  endfunction
+
   function void observe_bulk(transfer_t pkt);
     bit [11:0] key;
     bit rd,expected;
@@ -384,7 +465,7 @@ class usb20_monitor extends uvm_monitor;
     item.finished=$time; outstanding=active_items.size();
     if(item.aborted_by_reset) item.reason="reset";
     else if(item.malformed && !item.reason.len()) item.reason="framing";
-    observe_bulk(item);
+    if(!observe_lpm(item)) observe_bulk(item);
     internal_ap.write(item);
     post_observe(item);
     if(cfg.trace_en) `uvm_info("OBSERVED",item.convert2string(),UVM_MEDIUM)
@@ -405,6 +486,7 @@ class usb20_monitor extends uvm_monitor;
     internal_ap=new("internal_ap",this);
     bulk_events=new("bulk_events",this);
     synch_frames=new("synch_frames",this);
+    lpm_events=new("lpm_events",this);
     outstanding_ap=new("outstanding_ap",this); samples=new("samples",this);
   endfunction
   task run_phase(uvm_phase phase);
@@ -417,7 +499,8 @@ class usb20_monitor extends uvm_monitor;
       cycle_count++;
       if(cfg.vif.mon.rst_n!==1) begin
         if(!in_reset) begin
-          terminate_partial(1); finish_bulk(1); expected_toggle.delete(); ignore_split=0;
+          terminate_partial(1); finish_bulk(1); finish_lpm(0,0,1);
+          expected_toggle.delete(); ignore_split=0;
           staged.delete(); control_step=0;
           synch_pending.delete(); synch_data_acked.delete(); synch_step=SYNC_IDLE;
           foreach(interfaces[a]) interfaces[a].configure(0);
@@ -425,6 +508,10 @@ class usb20_monitor extends uvm_monitor;
         in_reset=1; continue;
       end
       in_reset=0;
+      if(pending_lpm!=null && frame==null &&
+         cycle_count-lpm_cycle>(cfg.lpm_gap_ticks ? cfg.lpm_gap_ticks :
+                                (pending_lpm.high_speed ? 736 : 18)))
+        finish_lpm(0,1);
       if(transaction!=null && cfg.decode_limit && cycle_count-token_cycle>=cfg.decode_limit)
         finish_bulk(1);
       if(cfg.decode_limit && active_items.size() &&
@@ -466,7 +553,8 @@ class usb20_monitor extends uvm_monitor;
     bit decoded[$];
     int sync_bits,eop,ones,n;
     logic [7:0] pid_byte;
-    sync_bits=0; eop=0; ones=0;
+    bit ext_prefix,token_crc;
+    sync_bits=0; eop=0; ones=0; token_crc=0;
     while(sync_bits<bits.size() && !bits[sync_bits]) sync_bits++;
     if(frame.high_speed) begin
       eop=1;
@@ -487,10 +575,27 @@ class usb20_monitor extends uvm_monitor;
     else begin
       for(int k=0;k<8;k++) pid_byte[k]=decoded[k];
       frame.pid=pid_byte[3:0]; frame.crc=0;
-      if(!frame.high_speed && frame.pid inside {4,6,7,8,15}) frame.malformed=1;
+      ext_prefix=cfg.monitor_lpm && frame.pid==usb20_chk_pkg::EXT_PID;
+      frame.extended_token=pending_lpm!=null && !pending_lpm.has_attributes &&
+        n==24 && !(frame.pid inside {0,1,4,5,8,9,12,13});
+      if(!frame.high_speed && (frame.pid inside {4,6,7,8,15}) &&
+         !frame.extended_token &&
+         !(frame.pid==6 && pending_lpm!=null && pending_lpm.has_attributes))
+        frame.malformed=1;
       if(pid_byte[7:4]!=~frame.pid || (frame.high_speed && (frame.pid==5)!=(eop==40)))
         frame.malformed=1;
-      if(frame.pid[1:0]==3 && n>=24) begin
+      if(ext_prefix || frame.extended_token) begin
+        if(n!=24) frame.malformed=1;
+        else begin
+          for(int k=0;k<11;k++) frame.frame_number[k]=decoded[8+k];
+          for(int k=0;k<5;k++) frame.crc[k]=decoded[19+k];
+          token_crc=1;
+          if(ext_prefix) begin
+            frame.address=frame.frame_number[6:0];
+            frame.endpoint=frame.frame_number[10:7];
+          end else if(frame.pid!=usb20_chk_pkg::LPM_SUBPID) frame.malformed=1;
+        end
+      end else if(frame.pid[1:0]==3 && n>=24) begin
         for(int k=8;k<n-16;k++) begin
           if(k%8==0) frame.words.push_back(0);
           frame.words[$][k%8]=decoded[k];
@@ -504,7 +609,8 @@ class usb20_monitor extends uvm_monitor;
         for(int k=0;k<19;k++) frame.split_token[k]=decoded[8+k];
         for(int k=0;k<5;k++) frame.crc[k]=decoded[27+k];
       end else if(n!=8 || !(frame.pid inside {2,6,10,12,14})) frame.malformed=1;
-      if((frame.pid[1:0]==3 && n>=24 && !valid_crc(decoded,16)) ||
+      if((token_crc && !valid_crc(decoded,5)) ||
+         (!frame.extended_token && frame.pid[1:0]==3 && n>=24 && !valid_crc(decoded,16)) ||
          (n==24 && (frame.pid[1:0]==1 || frame.pid==4) && !valid_crc(decoded,5)) ||
          (n==32 && frame.pid==8 && !valid_crc(decoded,5))) begin
         frame.malformed=1; frame.reason="CRC mismatch";
