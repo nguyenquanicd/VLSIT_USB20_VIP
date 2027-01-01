@@ -512,6 +512,20 @@ task automatic set_hub_descriptor(input bit [6:0] addr,input int unsigned max_pa
   control_request(addr,{16'(descriptor.size()),16'h0000,16'h2900,16'h0720},max_packet,data,ok);
 endtask
 
+task automatic set_string_descriptor(input bit [6:0] addr,input logic [7:0] index,
+    input logic [15:0] langid,input int unsigned max_packet,
+    input logic [31:0] descriptor[$],output bit ok,input bit low_speed_via_hub=0);
+  logic [31:0] data[$];
+  ok=0;
+  if(!addr || $isunknown({index,langid}) || !index || !langid ||
+     ((fs_low_speed_active || low_speed_via_hub)?max_packet!=8:
+      high_speed?max_packet!=64:!(max_packet inside {8,16,32,64})) ||
+     !usb20_service_types::valid_string_descriptor(descriptor)) return;
+  data=descriptor;
+  control_request(addr,{16'(data.size()),langid,8'h03,index,16'h0700},
+                  max_packet,data,ok,low_speed_via_hub);
+endtask
+
 // Manage one TT on the exclusive upstream host link at a scheduling boundary.
 task automatic hub_tt_control(input usb20_service_types::tt_action_t action,
     input usb20_service_types::tt_request_t request,

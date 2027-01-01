@@ -72,11 +72,55 @@ interface usb20_responder_if  (
   logic [31:0] control[$];
   localparam int HUB_DESCRIPTOR_KEY=16'h2900, BOS_DESCRIPTOR_KEY=16'h0f00;
   localparam int SET_HUB_DESCRIPTOR=7;
+  localparam int SET_STRING_DESCRIPTOR=256;
   bit hub_descriptor_writable;
   packet pending_hub_descriptor;
+  packet localized_strings[bit [23:0]];
+  bit string_writable[bit [23:0]],string_languages[bit [15:0]];
+  bit [23:0] string_write_key;
+  packet pending_string_descriptor;
+  bit string_status_pending;
   int unsigned hub_status_ep,hub_port_count;
   logic [31:0] hub_status_packet[$];
   int unsigned max_packet=64,device_address,configuration,frame_number;
+
+  function automatic bit configure_string_descriptor(input logic [7:0] index,
+      input logic [15:0] langid,input logic [31:0] bytes[$],input bit writable=0);
+    packet descriptor;
+    bit [23:0] key;
+    if(running || $isunknown({index,langid}) || !index || !langid ||
+       !usb20_service_types::valid_string_descriptor(bytes) ||
+       (!string_languages.exists(langid) && string_languages.num()>=126)) return 0;
+    key={langid,index};
+    descriptor=new();
+    descriptor.data=bytes;
+    descriptor.count=bytes.size();
+    localized_strings[key]=descriptor;
+    string_languages[langid]=1;
+    string_writable[key]=writable;
+    return 1;
+  endfunction
+
+  function automatic void get_localized_string(input logic [31:0] setup[$],input int unsigned length);
+    bit [23:0] key;
+    packet descriptor;
+    key={setup[5][7:0],setup[4][7:0],setup[2][7:0]};
+    if(setup[0]!==8'h80 || $isunknown({setup[5][7:0],setup[4][7:0],setup[2][7:0]})) begin
+      stalled[0]=1;
+      return;
+    end
+    if(key==0) begin
+      control='{32'(2+2*string_languages.num()),32'd3};
+      foreach(string_languages[id]) begin
+        control.push_back(32'(id[7:0]));
+        control.push_back(32'(id[15:8]));
+      end
+    end else if(localized_strings.exists(key)) begin
+      descriptor=localized_strings[key];
+      control=descriptor.data;
+    end else stalled[0]=1;
+    while(control.size()>length) void'(control.pop_back());
+  endfunction
   // One opt-in implicit pattern anchor per direction and endpoint.
   bit [15:0] synch_frame_in,synch_frame_out;
   bit [31:0] synch_anchor_valid;
@@ -452,7 +496,7 @@ interface usb20_responder_if  (
     foreach(bytes[j]) control_out.push_back(bytes[j]);
     if(control_out.size()>expected_out ||
        (bytes.size()<max_packet && control_out.size()<expected_out) ||
-       (class_pending==SET_HUB_DESCRIPTOR && bytes.size()>max_packet)) begin
+       ((class_pending inside {SET_HUB_DESCRIPTOR,SET_STRING_DESCRIPTOR}) && bytes.size()>max_packet)) begin
       stalled[0]=1; class_pending=-1;
     end else if(control_out.size()==expected_out) begin
       if(class_pending==SET_HUB_DESCRIPTOR) begin
@@ -461,6 +505,14 @@ interface usb20_responder_if  (
           pending_hub_descriptor=new();
           pending_hub_descriptor.data=control_out;
           pending_hub_descriptor.count=control_out.size();
+        end
+      end else if(class_pending==SET_STRING_DESCRIPTOR) begin
+        if(!usb20_service_types::valid_string_descriptor(control_out)) stalled[0]=1;
+        else begin
+          pending_string_descriptor=new();
+          pending_string_descriptor.data=control_out;
+          pending_string_descriptor.count=control_out.size();
+          string_status_pending=1;
         end
       end else begin
         item=new(); item.data=control_out;
@@ -1447,6 +1499,7 @@ interface usb20_responder_if  (
     foreach(recovery_until[i]) recovery_until[i]=0;
     foreach(port_work[i]) while(port_work[i].try_get(stale)) begin end
     control_out.delete(); class_pending=-1; pending_hub_descriptor=null;
+    pending_string_descriptor=null; string_status_pending=0;
     translated.delete(); partial_iso.delete();
     pending_interface=-1;
     if(dual_speed_descriptors)
@@ -1614,10 +1667,15 @@ interface usb20_responder_if  (
         return;
       end
       if(ep==0) begin
-        if(class_pending==SET_HUB_DESCRIPTOR) begin
+        if(class_pending inside {SET_HUB_DESCRIPTOR,SET_STRING_DESCRIPTOR}) begin
           stalled[0]=1; class_pending=-1; control_out.delete();
           send_packet(14,{});
           return;
+        end
+        // Standard SET_DESCRIPTOR takes effect before its successful status stage.
+        if(pending_string_descriptor!=null) begin
+          localized_strings[string_write_key]=pending_string_descriptor;
+          pending_string_descriptor=null;
         end
         if(lpm_control_job!=null) begin
           if(!lpm_control_job.count) begin send_packet(10,{}); return; end
@@ -1647,6 +1705,7 @@ interface usb20_responder_if  (
         in_toggle[ep]=!in_toggle[ep];
         if(ep==0) begin
           repeat(n) void'(control.pop_front());
+          string_status_pending=0;
           apply_status();
         end else void'(in_queue[ep].pop_front());
       end
@@ -1674,6 +1733,7 @@ interface usb20_responder_if  (
         in_toggle[0]=1; out_toggle[0]=1; stalled[0]=0; control.delete(); pending_address=-1;
         lpm_control_job=null;
         class_pending=-1; control_out.delete(); pending_hub_descriptor=null;
+        pending_string_descriptor=null; string_status_pending=0;
         pending_configuration=-1; pending_halt=-1;
         pending_remote_wakeup=-1;
         pending_interface=-1;
@@ -1694,6 +1754,8 @@ interface usb20_responder_if  (
                 stalled[0]=1;
               else foreach(descriptors[BOS_DESCRIPTOR_KEY].data[i])
                 if(i<length) control.push_back(descriptors[BOS_DESCRIPTOR_KEY].data[i]);
+            end else if(payload[3]==3 && localized_strings.num()) begin
+              get_localized_string(payload,length);
             end else if(dual_speed_descriptors && (payload[3] inside {1,2,6,7})) begin
               packet desc;
               desc=speed_descriptor(payload[3],payload[2]);
@@ -1703,6 +1765,20 @@ interface usb20_responder_if  (
             end else if(descriptors.exists(key)) begin
               foreach(descriptors[key].data[i]) if(i<length) control.push_back(descriptors[key].data[i]);
             end else stalled[0]=1;
+          end
+          7: begin
+            bit [23:0] key;
+            int unsigned length;
+            key={payload[5][7:0],payload[4][7:0],payload[2][7:0]};
+            length={payload[7][7:0],payload[6][7:0]};
+            if(!device_address || payload[0]!==0 || payload[3]!==3 ||
+               $isunknown({payload[2][7:0],payload[4][7:0],payload[5][7:0],payload[6][7:0],payload[7][7:0]}) ||
+               !string_writable.exists(key) || !string_writable[key] ||
+               !(length inside {[2:254]}) || length[0]) stalled[0]=1;
+            else begin
+              string_write_key=key;
+              class_pending=SET_STRING_DESCRIPTOR; expected_out=length;
+            end
           end
           8: control.push_back(configuration);
           9: begin
@@ -1772,9 +1848,10 @@ interface usb20_responder_if  (
           duplicate_out[ep]++; send_packet(2,{}); return;
         end
         if(ep && (ping_busy[ep] || full_out(ep))) begin send_packet(10,{}); return; end
-        if(!ep && pending_hub_descriptor!=null) begin
+        if(!ep && (pending_hub_descriptor!=null || string_status_pending)) begin
           // The toggle check above handles replay of the final data packet.
-          pending_hub_descriptor=null; stalled[0]=1;
+          pending_hub_descriptor=null; pending_string_descriptor=null;
+          string_status_pending=0; stalled[0]=1;
           send_packet(14,{});
           return;
         end

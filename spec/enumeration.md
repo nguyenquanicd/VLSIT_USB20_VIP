@@ -25,6 +25,8 @@ Use select_configuration with the EP0 packet size from device_desc[7] to switch 
 
 Devices with both FS and HS profiles can register [speed-aware descriptors](dual_speed_descriptors.md).
 
+Use [localized string descriptors](localized_strings.md) for LANGID-based discovery and optional host updates to registered strings.
+
 ## UVM example
 
 Discover without activating, then select the last advertised value.
