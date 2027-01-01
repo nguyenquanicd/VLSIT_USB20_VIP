@@ -11,6 +11,30 @@ if(!peer.configure_string_descriptor(1,16'h0409,'{6,3,8'h48,0,8'h69,0},1) ||
   $fatal(1,"Invalid string descriptors");
 ~~~
 
+## Host discovery
+
+Use `usb20_if.read_string_descriptor` or `usb20_read_string_descriptor_seq` to read a complete descriptor through EP0. Pass index zero and LANGID zero to obtain the advertised LANGIDs. Pass a nonzero string index and the selected LANGID to obtain the UTF-16 code units in wire order. The host preserves surrogate pairs as two code units.
+
+~~~systemverilog
+usb20_read_string_descriptor_seq read_string=new();
+logic [15:0] selected_language;
+
+read_string.command.p_addr=device_address;
+read_string.command.p_max_packet=ep0_max_packet;
+read_string.start(agent.sequencer);
+if(read_string.command.status!=0)
+  $fatal(1,"USB LANGID discovery failed");
+selected_language=read_string.command.p_units[0];
+
+read_string.command.p_index=1;
+read_string.command.p_langid=selected_language;
+read_string.start(agent.sequencer);
+if(read_string.command.status!=0)
+  $fatal(1,"USB localized string read failed");
+~~~
+
+Use the endpoint's active packet size. The service uses the existing full-speed, high-speed or low-speed control path. Set `p_low_speed_via_hub` for the full-speed hub PRE path and `p_in_nak_retries` to allow additional IN attempts per packet. A successful operation returns status 0. Status 1 means invalid inputs or bus state, status 2 means the control transfer did not complete, and status 3 means the descriptor failed layout, LANGID or UTF-16 checks. The returned queue is empty on handled failures. For reset or timeout in UVM, use the driver's inherited completion status before consuming the queue.
+
 ## Updating an opted-in string
 
 Only entries registered with `writable=1` accept standard SET_DESCRIPTOR. The host specifies recipient Device, type 03h, the existing string index and its LANGID. Use the helper `set_string_descriptor` on `usb20_if` or send the equivalent setup through `usb20_control_request_cmd`. Use the active EP0 maximum packet size. An addressed or configured device can accept the request.
@@ -25,4 +49,4 @@ The target accumulates DATA OUT across EP0 packets, acknowledges a duplicate dat
 
 This implements the optional standard SET_DESCRIPTOR path for registered string descriptors. Configure device and configuration descriptors using their existing responder APIs. Runtime qualification remains NOT_RUN.
 
-[USB 2.0 specification, sections 9.4.8 and 9.6.7](https://eater.net/downloads/usb_20.pdf#page=285)
+[USB 2.0 specification, GET_DESCRIPTOR](https://eater.net/downloads/usb_20.pdf#page=281) · [SET_DESCRIPTOR](https://eater.net/downloads/usb_20.pdf#page=285) · [String descriptors](https://eater.net/downloads/usb_20.pdf#page=301)

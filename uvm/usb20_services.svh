@@ -192,6 +192,46 @@ class usb20_control_request_cmd extends usb20_service_item;
 endclass
 typedef usb20_service_seq #(usb20_control_request_cmd) usb20_control_request_seq;
 
+class usb20_read_string_descriptor_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_read_string_descriptor_cmd)
+  logic [6:0] p_addr=0;
+  logic [7:0] p_index=0;
+  logic [15:0] p_langid=0;
+  int unsigned p_max_packet=8;
+  bit p_low_speed_via_hub=0;
+  int unsigned p_in_nak_retries=0;
+  logic [15:0] p_units[$];
+
+  function new(string name="usb20_read_string_descriptor_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_read_string_descriptor_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_addr=src.p_addr;
+    p_index=src.p_index;
+    p_langid=src.p_langid;
+    p_max_packet=src.p_max_packet;
+    p_low_speed_via_hub=src.p_low_speed_via_hub;
+    p_in_nak_retries=src.p_in_nak_retries;
+    p_units=src.p_units;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_read_string_descriptor_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_addr!==other.p_addr || p_index!==other.p_index || p_langid!==other.p_langid ||
+       p_max_packet!==other.p_max_packet || p_low_speed_via_hub!==other.p_low_speed_via_hub ||
+       p_in_nak_retries!==other.p_in_nak_retries || p_units!==other.p_units) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.read_string_descriptor(p_addr,p_index,p_langid,p_max_packet,p_units,status,
+                               p_low_speed_via_hub,p_in_nak_retries);
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_read_string_descriptor_cmd) usb20_read_string_descriptor_seq;
+
 class usb20_detect_chirps_cmd extends usb20_service_item;
   `uvm_object_utils(usb20_detect_chirps_cmd)
   int unsigned p_min_ticks; // input

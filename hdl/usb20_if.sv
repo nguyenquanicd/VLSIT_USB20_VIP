@@ -24,11 +24,15 @@ package usb20_service_types;
            bytes[0]==bytes.size() && bytes.size()==7+2*(ports/8+1);
   endfunction
 
-  function automatic bit valid_string_descriptor(input logic [31:0] bytes[$]);
-    bit require_low_surrogate;
+  function automatic bit has_string_descriptor_layout(input logic [31:0] bytes[$]);
     if(bytes.size()<2 || bytes.size()>254 || bytes.size()%2) return 0;
     foreach(bytes[i]) if($isunknown(bytes[i]) || bytes[i]>255) return 0;
-    if(bytes[0]!=bytes.size() || bytes[1]!=3) return 0;
+    return bytes[0]==bytes.size() && bytes[1]==3;
+  endfunction
+
+  function automatic bit valid_string_descriptor(input logic [31:0] bytes[$]);
+    bit require_low_surrogate;
+    if(!has_string_descriptor_layout(bytes)) return 0;
     require_low_surrogate=0;
     for(int i=2;i<bytes.size();i+=2) begin
       logic [15:0] code_unit;

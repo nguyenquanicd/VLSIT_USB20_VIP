@@ -512,6 +512,39 @@ task automatic set_hub_descriptor(input bit [6:0] addr,input int unsigned max_pa
   control_request(addr,{16'(descriptor.size()),16'h0000,16'h2900,16'h0720},max_packet,data,ok);
 endtask
 
+task automatic read_string_descriptor(input logic [6:0] addr,input logic [7:0] index,
+    input logic [15:0] langid,input int unsigned max_packet,
+    output logic [15:0] units[$],output int unsigned status,
+    input bit low_speed_via_hub=0,input int unsigned in_nak_retries=0);
+  logic [31:0] bytes[$];
+  logic [15:0] values[$];
+  logic [15:0] value;
+  bit ok;
+  units.delete();
+  status=1;
+  if(rst_n!==1 || $isunknown({addr,index,langid,max_packet}) ||
+     ((index==0)!=(langid==0)) || (low_speed_via_hub && high_speed) ||
+     ((fs_low_speed_active || low_speed_via_hub)?max_packet!=8:
+      high_speed?max_packet!=64:!(max_packet inside {8,16,32,64}))) return;
+
+  control_request(addr,{16'd254,langid,8'h03,index,16'h0680},
+                  max_packet,bytes,ok,low_speed_via_hub,in_nak_retries);
+  status=2;
+  if(!ok) return;
+  status=3;
+  if(index==0) begin
+    if(bytes.size()<4 || !usb20_service_types::has_string_descriptor_layout(bytes)) return;
+  end else if(!usb20_service_types::valid_string_descriptor(bytes)) return;
+
+  for(int i=2;i<bytes.size();i+=2) begin
+    value={bytes[i+1][7:0],bytes[i][7:0]};
+    if(index==0 && value==0) return;
+    values.push_back(value);
+  end
+  units=values;
+  status=0;
+endtask
+
 task automatic set_string_descriptor(input bit [6:0] addr,input logic [7:0] index,
     input logic [15:0] langid,input int unsigned max_packet,
     input logic [31:0] descriptor[$],output bit ok,input bit low_speed_via_hub=0);
