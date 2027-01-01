@@ -1022,6 +1022,46 @@ class usb20_lpm_request_cmd extends usb20_service_item;
 endclass
 typedef usb20_service_seq #(usb20_lpm_request_cmd) usb20_lpm_request_seq;
 
+class usb20_hub_lpm_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_hub_lpm_cmd)
+  usb20_chk_pkg::hub_lpm_action_t p_action=usb20_chk_pkg::HUB_LPM_ENTER;
+  bit [6:0] p_hub_addr,p_device_addr;
+  bit [3:0] p_port,p_hird;
+  bit p_remote_wake;
+  int unsigned p_mps=64,p_nak_retries=32;
+  byte unsigned p_completion_code;
+  int unsigned p_status;
+
+  function new(string name="usb20_hub_lpm_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_hub_lpm_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_action=src.p_action; p_hub_addr=src.p_hub_addr; p_device_addr=src.p_device_addr;
+    p_port=src.p_port; p_hird=src.p_hird; p_remote_wake=src.p_remote_wake;
+    p_mps=src.p_mps; p_nak_retries=src.p_nak_retries;
+    p_completion_code=src.p_completion_code; p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_hub_lpm_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    return p_action==other.p_action && p_hub_addr==other.p_hub_addr &&
+           p_device_addr==other.p_device_addr && p_port==other.p_port &&
+           p_hird==other.p_hird && p_remote_wake==other.p_remote_wake &&
+           p_mps==other.p_mps && p_nak_retries==other.p_nak_retries &&
+           p_completion_code==other.p_completion_code && p_status==other.p_status &&
+           super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.hub_lpm_port(p_action,p_hub_addr,p_port,p_device_addr,p_hird,p_remote_wake,
+                     p_mps,p_nak_retries,p_completion_code,p_status);
+    status=p_status;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_hub_lpm_cmd) usb20_hub_lpm_seq;
+
 class usb20_lpm_resume_cmd extends usb20_service_item;
   `uvm_object_utils(usb20_lpm_resume_cmd)
   time p_wait_time=0,p_reflect_time=60us;

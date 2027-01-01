@@ -48,6 +48,24 @@ To generate a device wake, call `lpm_request_remote_wakeup(status)` after the re
 
 [USB 2.0 Link Power Management ECN, sections 4.1–4.2 and Table 4-6](https://kyb.fei.tuke.sk/PSvR/Literatura/USB2.pdf#page=23)
 
+## Hub downstream PORT_L1
+
+Enable `hub_lpm_enable` on a hub responder with connected Full-Speed or High-Speed port workers. Configure and address the hub before issuing a port command. For a High-Speed downstream port, supply the hub's High-Speed reference clock and use `hub.port_l1_full_speed_term[port]` in the resolved termination model. The controls below exercise the HIRD profile.
+
+| UVM action in `usb20_hub_lpm_seq` | Hub request |
+| --- | --- |
+| `HUB_LPM_ENTER` | `SetAndTestPortFeature(PORT_L1)`, request 12 and feature 10 |
+| `HUB_LPM_RESUME` | `ClearPortFeature(PORT_L1)`, feature 10 |
+| `HUB_LPM_ACK_CHANGE` | `ClearPortFeature(C_PORT_L1)`, feature 23 |
+
+Supply `p_hub_addr`, `p_port` (1–15) and the hub's EP0 maximum packet size. Enter also uses `p_device_addr`, `p_hird` and `p_remote_wake`. Use the same HIRD on entry and host-driven resume. The equivalent direct API is `usb20_if.hub_lpm_port`.
+
+The hub stops forwarding to the selected port while it requests L1. EP0 NAKs data-stage INs until the worker finishes. The host service retries those INs up to `p_nak_retries` (default 32) without repeating SETUP. On a successful control transfer, the entry completion byte is 00h for ACK or a port already in L1, 10h for NYET, 11h for timeout or an ineligible port, and 30h for STALL. Other ports continue independently.
+
+Port GET_STATUS exposes L1 at bit 5 of `wPortStatus`. An accepted downstream wake or host-issued clear resumes the selected port. Completion clears its L1 status, sets bit 5 of `wPortChange` and signals the hub status endpoint. The change latch is cleared by `HUB_LPM_ACK_CHANGE`. Low-Speed LPM, BESL timings and an upstream hub in L1 have separate remaining scope.
+
+[USB 2.0 Link Power Management ECN, section 4.10](https://kyb.fei.tuke.sk/PSvR/Literatura/USB2.pdf#page=24) · [USB 2.0 LPM errata, Set-and-Test request and completion codes](https://git.nefarius.at/nefarius/USB-Bluetooth-Specs/media/commit/44dc511c13f5feba7fb91625e8acb1775f3ddefe/usb_20_0702115/USB2-LPM-Errata-final.pdf#page=6)
+
 ## Passive transaction decode
 
 Set `usb20_cfg.monitor_lpm=1` on a full-speed or high-speed monitor. Set `monitor_hs` to match the link. Subscribe to `agent.monitor.lpm_events` to receive `usb20_lpm_event` observations. The decoder checks the 24-bit EXT token and the following 24-bit extended token independently, including PID complement and CRC5. It uses the EXT packet's address and endpoint, and the LPM subpacket's `link_state`, `hird`, `remote_wake` and reserved bits.
@@ -56,6 +74,6 @@ The packet stream retains both tokens. `extended_token` identifies the second pa
 
 A single event reports the request and its ACK, NYET or STALL handshake. Check `has_attributes` and `has_response` before using the respective fields. The monitor also publishes an incomplete event when an unrelated packet interrupts the exchange, the observation window expires, or reset aborts it. An orphan or damaged EXT prefix remains visible in the packet stream. Configure `lpm_gap_ticks` to bound the wait from the end of each token to the start of the next packet. Zero selects the monitor's default windows of 17 full-speed or 776 high-speed reference ticks with one reference sample per bit. Ordinary per-packet `decode_limit` still applies during packet decoding.
 
-An observed ACK records the accepted request. Link-state transition timing, resume and remote wake need separate observation. Downstream hub PORT_L1 operations remain open. Runtime qualification remains NOT_RUN.
+An observed ACK records the accepted request. Link-state transition timing, resume and remote wake need separate observation. Runtime qualification remains NOT_RUN.
 
 [USB 2.0 Link Power Management ECN, sections 2.1–2.2](https://kyb.fei.tuke.sk/PSvR/Literatura/USB2.pdf#page=7)

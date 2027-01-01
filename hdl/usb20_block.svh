@@ -425,7 +425,8 @@ task automatic host_transaction(input int unsigned token,addr,ep,input bit toggl
   end else repeat(2) tick();
 endtask
 task automatic control_request(input int unsigned addr,input bit [63:0] setup_bytes,
-  input int unsigned max_packet,inout logic [31:0] data[$],output bit ok,input bit low_speed_via_hub=0);
+  input int unsigned max_packet,inout logic [31:0] data[$],output bit ok,
+  input bit low_speed_via_hub=0,input int unsigned in_nak_retries=0);
   logic [31:0] payload[$];
   int unsigned pid,n;
   bit toggle;
@@ -438,6 +439,8 @@ task automatic control_request(input int unsigned addr,input bit [63:0] setup_by
     payload.delete();
     if(setup_bytes[7]) begin
       host_transaction(9,addr,0,toggle,payload,pid,low_speed_via_hub);
+      for(int unsigned retry=0;pid==10 && retry<in_nak_retries;retry++)
+        host_transaction(9,addr,0,toggle,payload,pid,low_speed_via_hub);
       if(pid!=(toggle?11:3)) return;
       foreach(payload[k]) if(data.size()<n) data.push_back(payload[k]);
       if(payload.size()<max_packet) break;
@@ -466,6 +469,35 @@ task automatic control_request(input int unsigned addr,input bit [63:0] setup_by
   end
 endtask
 
+
+task automatic hub_lpm_port(input usb20_chk_pkg::hub_lpm_action_t action,
+    input bit [6:0] hub_addr,input bit [3:0] port_no,input bit [6:0] device_addr,
+    input bit [3:0] hird,input bit remote_wake,input int unsigned mps,nak_retries,
+    output byte unsigned completion_code,output int unsigned status);
+  import usb20_chk_pkg::*;
+  bit [63:0] setup;
+  bit ok;
+  logic [31:0] data[$];
+  status=1; completion_code=0;
+  if(rst_n!==1 || !hub_addr || !port_no || fs_low_speed_active ||
+     (high_speed ? mps!=64 : !(mps inside {8,16,32,64}))) return;
+  case(action)
+    HUB_LPM_ENTER: setup={16'd1,remote_wake,device_addr,hird,port_no,16'd10,16'h0ca3};
+    HUB_LPM_RESUME: setup={16'd0,8'd0,hird,port_no,16'd10,16'h0123};
+    HUB_LPM_ACK_CHANGE: setup={16'd0,12'd0,port_no,16'd23,16'h0123};
+    default: return;
+  endcase
+  control_request(hub_addr,setup,mps,data,ok,0,nak_retries);
+  status=2;
+  if(!ok) return;
+  if(action==HUB_LPM_ENTER) begin
+    status=3;
+    if(data.size()!=1 || $isunknown(data[0]) ||
+       !(data[0] inside {32'h00,32'h10,32'h11,32'h30})) return;
+    completion_code=data[0][7:0];
+  end
+  status=0;
+endtask
 
 task automatic set_hub_descriptor(input bit [6:0] addr,input int unsigned max_packet,
     input logic [31:0] descriptor[$],output bit ok);
