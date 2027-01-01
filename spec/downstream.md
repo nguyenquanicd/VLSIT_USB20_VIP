@@ -50,7 +50,7 @@ The FS receiver destuffs each byte, checks SYNC and DATA0 and retains two traili
 
 With FORWARD_SOF enabled (default), the first observed HS SOF for each new frame number queues one FS SOF or LS keep-alive on each attached port. The upstream host must generate the SOF traffic. Repeated microframes with the same number do not create extra jobs. A marker waits behind an active transaction and is skipped if superseded by another frame. Read frame_markers and missed_markers on the port. Disable forwarding for independent frame scheduling.
 
-This digital packet transport relies on the harness for bus bandwidth, clock ratios and start times. Selective suspend and host-initiated resume are available for attached ports. Broader hub electrical, power and attach detection behavior remains outside this packet transport. The FIFO cannot reconstruct bytes omitted by a source. Consult the connected device's timing limits when choosing the launch delay.
+This digital packet transport relies on the harness for bus bandwidth, clock ratios and start times. Selective suspend and host-initiated resume are available for attached ports. The downstream port wrappers support digital attachment and the hub's [logical port power and VBUS controls](hub_port_power.md). The FIFO cannot reconstruct bytes omitted by a source. Consult the connected device's timing limits when choosing the launch delay.
 
 See [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), chapters 8 and 11. Static compilation only. Runtime qualification is deferred.
 

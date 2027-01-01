@@ -195,3 +195,7 @@ See [Add USB high-speed test modes and hub port indicators](spec/hs_test_modes.m
 ## Host TT control and recovery
 
 See [Host control and recovery of USB 2.0 transaction translators](spec/host_tt_control.md). Runtime qualification remains NOT_RUN.
+
+## Self-powered hubs with unswitched USB VBUS
+
+See [unswitched VBUS profile](spec/hub_unswitched_power.md). Runtime qualification remains NOT_RUN.

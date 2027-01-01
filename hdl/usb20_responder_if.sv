@@ -312,7 +312,7 @@ interface usb20_responder_if  (
   bit [127:1] port_resetting,port_disabled,port_reset_change,port_enable_change;
   bit [127:1] port_detect_connection,port_connected,port_connection_change;
   time recovery_until[128];
-  bit hub_power_model,hub_local_power_lost,hub_local_power_change;
+  bit hub_power_model,hub_switch_vbus=1,hub_local_power_lost,hub_local_power_change;
   bit hub_overcurrent,hub_overcurrent_change;
   bit [1:0] hub_power_mode,hub_overcurrent_mode;
   time switch_rise_time,switch_ready_at[128];
@@ -326,7 +326,8 @@ interface usb20_responder_if  (
 
   function automatic bit hub_port_power_ready(input int port_no);
     return port_powered[port_no] && (!hub_power_model ||
-           $time>=switch_ready_at[power_group[port_no]]);
+           (port_vbus[port_no] && (!hub_switch_vbus ||
+            $time>=switch_ready_at[power_group[port_no]])));
   endfunction
 
   function automatic bit port_routes_paused(input int port_no);
@@ -335,7 +336,8 @@ interface usb20_responder_if  (
   endfunction
 
   function automatic bit configure_hub_status(input int unsigned ep,
-                                               input logic [31:0] bytes[$],input bit model_power=0);
+                                               input logic [31:0] bytes[$],input bit model_power=0,
+                                               input bit switch_vbus=1);
     packet descriptor;
     int unsigned count,bitmap_bytes;
     if(running || configuration || ep<1 || ep>15 || bytes.size()<9) return 0;
@@ -345,6 +347,10 @@ interface usb20_responder_if  (
     if(count<1 || count>127 || bytes[1]!=8'h29 ||
        bytes[0]!=bytes.size() || bytes.size()!=7+2*bitmap_bytes) return 0;
     if(model_power && bytes[3][1]) return 0;
+    if(!switch_vbus) begin
+      if(!model_power || !self_powered || bytes[5] || bytes[3][4]) return 0;
+      for(int i=7+bitmap_bytes;i<bytes.size();i++) if(bytes[i]!=8'hff) return 0;
+    end
     foreach(port_work[i])
       if(i>count || (model_power && !port_detect_connection[i])) return 0;
     descriptor=new();
@@ -354,6 +360,7 @@ interface usb20_responder_if  (
     hub_status_ep=ep;
     hub_port_count=count;
     hub_power_model=model_power;
+    hub_switch_vbus=switch_vbus;
     hub_has_indicators=bytes[3][7];
     hub_power_mode=bytes[3][1:0];
     hub_overcurrent_mode=bytes[3][4:3];
@@ -362,6 +369,7 @@ interface usb20_responder_if  (
       power_group[i]=hub_power_mode==0?1:i;
       overcurrent_group[i]=hub_overcurrent_mode==0?1:i;
     end
+    if(!hub_switch_vbus) reset_hub_power();
     hub_status_packet.delete();
     return 1;
   endfunction
@@ -713,6 +721,12 @@ interface usb20_responder_if  (
 
   function automatic void update_hub_switches();
     bit [127:1] requested;
+    if(!hub_switch_vbus) begin
+      for(int i=1;i<=hub_port_count;i++)
+        port_vbus[i]=!hub_local_power_lost && !overcurrent_inputs[overcurrent_group[i]];
+      active_switches='0;
+      return;
+    end
     requested=0;
     for(int i=1;i<=hub_port_count;i++)
       if(port_powered[i]) requested[power_group[i]]=1;
@@ -734,43 +748,45 @@ interface usb20_responder_if  (
   endfunction
 
   function automatic bit set_hub_local_power_lost(input bit lost);
-    if(!hub_power_model || !configuration || !self_powered) return 0;
+    if(!hub_power_model || !self_powered || (!configuration && (hub_switch_vbus || !running))) return 0;
     if(hub_local_power_lost==lost) return 1;
     hub_local_power_lost=lost;
-    hub_local_power_change=1;
-    note_hub_status_change();
-    if(lost) begin
-      for(int i=1;i<=hub_port_count;i++) power_down_port(i);
-      update_hub_switches();
+    if(configuration) begin
+      hub_local_power_change=1;
+      note_hub_status_change();
     end
+    if(lost)
+      for(int i=1;i<=hub_port_count;i++) power_down_port(i);
+    update_hub_switches();
     return 1;
   endfunction
 
   function automatic bit set_hub_overcurrent(input int unsigned port_no,input bit active);
     bit fault,changed;
     int unsigned group;
-    if(!hub_power_model || !configuration || hub_overcurrent_mode[1]) return 0;
+    if(!hub_power_model || (!configuration && (hub_switch_vbus || !running)) || hub_overcurrent_mode[1]) return 0;
     if(hub_overcurrent_mode==0) begin
       if(port_no!=0) return 0;
       group=1;
     end else begin
-      if(!valid_hub_port(port_no)) return 0;
+      if(port_no<1 || port_no>hub_port_count) return 0;
       group=overcurrent_group[port_no];
     end
     overcurrent_inputs[group]=active;
     switch_faults='0;
-    for(int i=1;i<=hub_port_count;i++)
-      if(overcurrent_inputs[overcurrent_group[i]]) switch_faults[power_group[i]]=1;
+    if(hub_switch_vbus)
+      for(int i=1;i<=hub_port_count;i++)
+        if(overcurrent_inputs[overcurrent_group[i]]) switch_faults[power_group[i]]=1;
     for(int i=1;i<=hub_port_count;i++) begin
-      fault=switch_faults[power_group[i]];
-      if(hub_overcurrent_mode==1 && port_overcurrent[i]!=fault) begin
+      fault=hub_switch_vbus ? switch_faults[power_group[i]] : overcurrent_inputs[overcurrent_group[i]];
+      if(configuration && hub_overcurrent_mode==1 && port_overcurrent[i]!=fault) begin
         port_overcurrent_change[i]=1;
         changed=1;
       end
       port_overcurrent[i]=hub_overcurrent_mode==1 && fault;
       if(fault) power_down_port(i);
     end
-    if(hub_overcurrent_mode==0 && hub_overcurrent!=active) begin
+    if(configuration && hub_overcurrent_mode==0 && hub_overcurrent!=active) begin
       hub_overcurrent_change=1;
       changed=1;
     end
@@ -805,7 +821,9 @@ interface usb20_responder_if  (
         recovery_until[port_no]=0;
         discard_port_work(port_no);
       end
-      PORT_ACTION_POWER_ON: if(!hub_local_power_lost && !switch_faults[power_group[port_no]]) begin
+      PORT_ACTION_POWER_ON: if(!hub_local_power_lost &&
+          !(hub_switch_vbus ? switch_faults[power_group[port_no]] :
+                              overcurrent_inputs[overcurrent_group[port_no]])) begin
         port_powered[port_no]=1;
         port_indicator_selector[port_no]=0;
         update_hub_switches();
@@ -1119,8 +1137,10 @@ interface usb20_responder_if  (
     port_connected='0; port_connection_change='0; port_high_speed='0;
     port_disabled=port_detect_connection;
     foreach(port_work[i]) port_connected[i]=!port_detect_connection[i];
-    overcurrent_inputs='0; switch_faults='0; port_overcurrent='0;
-    hub_overcurrent=0; hub_local_power_lost=0;
+    if(hub_switch_vbus || rst_n!==1) begin
+      overcurrent_inputs='0; switch_faults='0; port_overcurrent='0;
+      hub_overcurrent=0; hub_local_power_lost=0;
+    end
     reset_hub_power();
     foreach(recovery_until[i]) recovery_until[i]=0;
     foreach(port_work[i]) while(port_work[i].try_get(stale)) begin end

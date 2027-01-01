@@ -14,7 +14,7 @@ By default the ganged modes use a single circuit and per-port modes use one circ
 
 The testbench can observe `hub.port_vbus[port]` to drive the device's VBUS indication or gate its pull-up. PORT_POWER reports logical port state. After a fault clears, explicitly power affected ports back on. Connection debounce and reset still apply before traffic resumes.
 
-The fault inputs model status and switch behavior at the digital boundary. See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 11.11, 11.12.5 and 11.24.2.
+The fault inputs model status and switch behavior at the digital boundary. For a self-powered hub with a continuously supplied VBUS, use the [unswitched VBUS profile](hub_unswitched_power.md). See the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification), sections 11.11, 11.12.5 and 11.24.2.
 
 ~~~systemverilog
 
