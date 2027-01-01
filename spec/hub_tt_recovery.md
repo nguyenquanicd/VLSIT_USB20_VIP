@@ -46,3 +46,7 @@ Continue to place periodic and bulk traffic with the host calendar. The shared t
 
 
 Runtime qualification remains NOT_RUN.
+
+## Host TT control and recovery
+
+See [Host control and recovery of USB 2.0 transaction translators](host_tt_control.md). Runtime qualification remains NOT_RUN.

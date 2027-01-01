@@ -132,3 +132,7 @@ See [Wake suspended USB hubs on local status changes](hub_status_wake.md). Runti
 ## High-speed test modes and port indicators
 
 See [Add USB high-speed test modes and hub port indicators](hs_test_modes.md). Runtime qualification remains NOT_RUN.
+
+## Host TT control and recovery
+
+See [Host control and recovery of USB 2.0 transaction translators](host_tt_control.md). Runtime qualification remains NOT_RUN.

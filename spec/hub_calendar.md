@@ -45,3 +45,7 @@ See [Report USB hub port wake on the status interrupt endpoint](hub_status_inter
 ## Transaction translator recovery
 
 See [Implement USB hub transaction translator recovery](hub_tt_recovery.md). Runtime qualification remains NOT_RUN.
+
+## Host TT control and recovery
+
+See [Host control and recovery of USB 2.0 transaction translators](host_tt_control.md). Runtime qualification remains NOT_RUN.

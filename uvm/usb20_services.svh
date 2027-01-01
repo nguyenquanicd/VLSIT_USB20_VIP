@@ -23,6 +23,38 @@ class usb20_service_seq #(type CMD=usb20_item) extends uvm_sequence #(usb20_item
   endtask
 endclass
 
+class usb20_hub_tt_control_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_hub_tt_control_cmd)
+  usb20_service_types::tt_action_t p_action;
+  usb20_service_types::tt_request_t p_request;
+  usb20_service_types::tt_result_t p_result;
+  logic [31:0] p_snapshot[$];
+
+  function new(string name="usb20_hub_tt_control_cmd");
+    super.new(name);
+    p_action=usb20_service_types::TT_GET_STATE;
+    p_request='0;
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_hub_tt_control_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_action=src.p_action; p_request=src.p_request;
+    p_result=src.p_result; p_snapshot=src.p_snapshot;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_hub_tt_control_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    if(p_action!==other.p_action || p_request!==other.p_request ||
+       p_result!==other.p_result || p_snapshot!==other.p_snapshot) return 0;
+    return super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.hub_tt_control(p_action,p_request,p_result,p_snapshot,status);
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_hub_tt_control_cmd) usb20_hub_tt_control_seq;
+
 class usb20_host_packet_cmd extends usb20_service_item;
   `uvm_object_utils(usb20_host_packet_cmd)
   int unsigned p_pid; // input

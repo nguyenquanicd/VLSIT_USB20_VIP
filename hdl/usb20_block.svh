@@ -385,6 +385,50 @@ task automatic control_request(input int unsigned addr,input bit [63:0] setup_by
 endtask
 
 
+// Manage one TT on the exclusive upstream host link at a scheduling boundary.
+task automatic hub_tt_control(input usb20_service_types::tt_action_t action,
+    input usb20_service_types::tt_request_t request,
+    output usb20_service_types::tt_result_t result,output logic [31:0] snapshot[$],
+    output int unsigned status);
+  import usb20_service_types::*;
+  bit [15:0] value,index;
+  bit ok;
+  logic [31:0] empty[$];
+  result='0; snapshot.delete(); status=1;
+  if(rst_n!==1 || !high_speed || host_low_speed || $isunknown({action,request}) ||
+     !request.hub_addr || !request.tt_index || (request.shared && request.tt_index!=1) ||
+     !(action inside {TT_CLEAR_BUFFER,TT_RESET,TT_GET_STATE,TT_STOP,TT_RECOVER})) return;
+  if(action==TT_CLEAR_BUFFER && !(request.endpoint_type inside {0,2})) return;
+  if((action==TT_GET_STATE && request.snapshot_length<4) ||
+     (action==TT_RECOVER && request.snapshot_length inside {[1:3]})) return;
+  index={9'b0,request.tt_index};
+  value={request.read_dir,2'b00,request.endpoint_type,request.device_addr,request.endpoint};
+
+  if(action==TT_CLEAR_BUFFER) begin
+    control_request(request.hub_addr,{16'd0,index,value,16'h0823},64,empty,ok);
+    result.clear_done=ok; status=ok?0:2;
+    return;
+  end
+  if(action inside {TT_STOP,TT_RECOVER}) begin
+    control_request(request.hub_addr,{16'd0,index,16'd0,16'h0b23},64,empty,ok);
+    result.stop_done=ok;
+    if(!ok || action==TT_STOP) begin status=ok?0:2; return; end
+  end
+  status=0;
+  if(action==TT_GET_STATE || (action==TT_RECOVER && request.snapshot_length)) begin
+    control_request(request.hub_addr,{request.snapshot_length,index,16'd0,16'h0aa3},64,snapshot,ok);
+    result.snapshot_done=ok && snapshot.size()>=4;
+    if(!result.snapshot_done) begin snapshot.delete(); status=3; end
+  end
+  if(action inside {TT_RESET,TT_RECOVER}) begin
+    if(rst_n===1) begin
+      control_request(request.hub_addr,{16'd0,index,16'd0,16'h0923},64,empty,ok);
+      result.reset_done=ok;
+    end
+    if(!result.reset_done) status=4;
+  end
+endtask
+
 // Decode chirp durations using a reference clock selected by the integration.
 task automatic detect_chirps(input int unsigned min_ticks,max_ticks,timeout_ticks,output bit locked);
   int unsigned duration,good;

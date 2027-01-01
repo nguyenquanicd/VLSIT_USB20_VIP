@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 package usb20_service_types;
   timeunit 1ns; timeprecision 1ps;
+  typedef enum logic [7:0] {
+    TT_CLEAR_BUFFER=8, TT_RESET=9, TT_GET_STATE=10, TT_STOP=11, TT_RECOVER=12
+  } tt_action_t;
+  typedef struct packed {
+    logic [6:0] hub_addr,device_addr,tt_index;
+    logic [3:0] endpoint;
+    logic [1:0] endpoint_type;
+    logic read_dir,shared;
+    logic [15:0] snapshot_length;
+  } tt_request_t;
+  typedef struct packed {
+    bit clear_done,stop_done,snapshot_done,reset_done;
+  } tt_result_t;
+
   // The producer appends bytes. The consumer advances its own cursor.
   class iso_pipe;
     logic [7:0] octets[$];
