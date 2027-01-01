@@ -41,6 +41,7 @@ task automatic transfer_block(
   bit mix;
   bit [7:0] b;
   if(reset_bits) begin
+    clear_host_lpm();
     reset_bulk();
     oe=1; dp_out=0; dm_out=0; repeat(reset_bits) tick();
     oe=0; return;
@@ -338,43 +339,56 @@ task automatic host_ls_transaction(input int unsigned token,addr,ep,input bit to
   if(rst_n!==1) response_pid=0;
 endtask
 
-// Send one LPM extended transaction while this caller owns the host link.
+// Send LPM while this caller owns the host link. Retry only errors and timeouts.
 task automatic host_lpm_request(
     input logic [6:0] addr,input logic [3:0] ep,
     input usb20_chk_pkg::lpm_attributes_t attributes,
     output bit [3:0] response_pid,output int unsigned status,
-    input int unsigned response_ticks=0);
+    input int unsigned response_ticks=0,max_attempts=1);
   import usb20_chk_pkg::*;
   logic [31:0] bytes[$],info[$];
   int unsigned wait_ticks,rx_status;
+  realtime token_finished;
   bit completed;
   response_pid=0; status=1; completed=0;
-  if(rst_n!==1 || oe!==0 || fs_low_speed_active ||
+  if(rst_n!==1 || oe!==0 || fs_low_speed_active || host_lpm_in_l1 ||
      $isunknown({addr,ep,attributes}) || attributes.reserved!=0 ||
-     response_ticks>32'hffff_ffbf) return;
+     response_ticks>32'hffff_ffbf || !(max_attempts inside {[1:3]})) return;
   wait_ticks=response_ticks ? response_ticks :
     (high_speed ? LPM_HS_RESPONSE_TICKS : LPM_FS_RESPONSE_TICKS);
 
   fork begin
     fork
       begin
-        emit_packet_pid(EXT_PID);
-        emit_token_payload({ep,addr});
-        finish_packet(0);
-        // Two consecutive HS host packets require the longer host transmit gap.
-        repeat(high_speed?88:2) tick();
-        emit_packet_pid(LPM_SUBPID);
-        emit_token_payload(attributes);
-        finish_packet(0);
-        capture_frame(bytes,info,rx_status,wait_ticks+64,wait_ticks);
-        status=rx_status;
-        if(!rx_status) begin
-          if(info.size()!=1 || bytes.size() || $isunknown(info[0]) ||
-             !(info[0] inside {2,6,14})) status=2;
-          else response_pid=info[0][3:0];
+        for(int attempt=0;attempt<max_attempts;attempt++) begin
+          emit_packet_pid(EXT_PID);
+          emit_token_payload({ep,addr});
+          finish_packet(0);
+          // Consecutive HS host packets use the longer host transmit gap.
+          repeat(high_speed?88:2) tick();
+          emit_packet_pid(LPM_SUBPID);
+          emit_token_payload(attributes);
+          finish_packet(0);
+          token_finished=$realtime;
+          capture_frame(bytes,info,rx_status,wait_ticks+64,wait_ticks);
+          status=rx_status;
+          if(!rx_status) begin
+            if(info.size()!=1 || bytes.size() || $isunknown(info[0]) ||
+               !(info[0] inside {2,6,14})) status=2;
+            else response_pid=info[0][3:0];
+          end
+          if(response_pid==2 && attributes.link_state==1) begin
+            host_lpm_accepted=attributes;
+            host_lpm_residency_until=$realtime+60us;
+            host_lpm_in_l1=1;
+            if(high_speed) begin #9us; hs_full_speed_term=1; end
+            break;
+          end
+          // Leave the receive-to-transmit gap before another service or retry.
+          repeat(high_speed?8:2) tick();
+          if(!status || $realtime-token_finished>=8us || {dp_in,dm_in}!== (high_speed?2'b00:2'b10))
+            break;
         end
-        // Allow the downstream packet to clear the host receiver before another service.
-        repeat(high_speed?8:2) tick();
         completed=1;
       end
       wait(rst_n!==1);
@@ -382,7 +396,7 @@ task automatic host_lpm_request(
     disable fork;
   end join
   if(!completed || rst_n!==1) begin
-    oe=0; response_pid=0; status=4;
+    oe=0; response_pid=0; status=4; clear_host_lpm();
   end
 endtask
 
@@ -751,6 +765,7 @@ task automatic host_reset_negotiate(input time reset_time,input bit root_port,
   if($isunknown({reset_time,root_port}) || reset_time<(root_port?50ms:10ms) ||
      oe!==0 || hs_reset_probe) return;
   if(rst_n!==1) begin status=4; return; end
+  clear_host_lpm();
   hs_full_speed_term=0;
   hs_reset_probe=1;
   started=$realtime;
@@ -1652,6 +1667,81 @@ task automatic hub_calendar(inout reservation_t entries[$],input bit share_slots
       frames<=65536 ? frames*8 : 0,ticks_per_slot,slots_used,
       addresses,endpoints,reads,sizes,lengths,zlps,retries,0,bytes,
       completed,packets,codes,toggles,owners,history,status);
+endtask
+
+
+// End L1 resume using the restored packet speed and allow device recovery.
+task automatic drive_l1_resume(input time duration);
+  {dp_out,dm_out}=2'b01; oe=1;
+  #(duration);
+  {dp_out,dm_out}=2'b00;
+  if(high_speed) begin
+    hs_full_speed_term=0;
+    #2us;
+  end else begin
+    #1334ns;
+    {dp_out,dm_out}=2'b10;
+    #667ns;
+  end
+  oe=0;
+  #10us;
+  tick();
+endtask
+
+// A zero wait starts a host-initiated resume. A nonzero wait reflects a device wake.
+task automatic host_lpm_resume(input time wait_time,reflect_time,
+    output int unsigned status);
+  bit done,detected;
+  realtime remaining;
+  done=0; detected=0; status=1;
+  if(rst_n!==1) begin status=4; return; end
+  if(!host_lpm_in_l1 || oe!==0 || fs_low_speed_active ||
+     $isunknown({wait_time,reflect_time}) ||
+     (wait_time && (!host_lpm_accepted.remote_wake ||
+                    reflect_time<60us || reflect_time>990us))) return;
+  if({dp_in,dm_in}!==2'b10) begin status=2; return; end
+
+  fork begin
+    fork
+      begin
+        if(wait_time) begin
+          fork begin
+            fork
+              begin
+                wait({dp_in,dm_in}!==2'b10);
+                if({dp_in,dm_in}===2'b01) begin
+                  fork begin
+                    fork
+                      begin #2500ns; detected={dp_in,dm_in}===2'b01; end
+                      wait({dp_in,dm_in}!==2'b01);
+                    join_any
+                    disable fork;
+                  end join
+                end
+                status=detected?0:2;
+              end
+              begin #(wait_time); status=3; end
+            join_any
+            disable fork;
+          end join
+          if(!status && detected) drive_l1_resume(reflect_time);
+        end else begin
+          remaining=host_lpm_residency_until-$realtime;
+          if(remaining>0.0) #(remaining);
+          if({dp_in,dm_in}!==2'b10) status=2;
+          else begin
+            drive_l1_resume(50us+75us*host_lpm_accepted.hird);
+            status=0;
+          end
+        end
+        if(!status) clear_host_lpm();
+        done=1;
+      end
+      wait(rst_n!==1);
+    join_any
+    disable fork;
+  end join
+  if(!done || rst_n!==1) begin idle(); status=4; end
 endtask
 
 

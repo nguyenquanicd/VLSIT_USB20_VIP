@@ -24,9 +24,19 @@ The service emits the EXT token with address and endpoint, waits the host inter-
 | 3 | No complete handshake within the receive budget. |
 | 4 | Direct call interrupted by reset. |
 
-When using UVM, inspect the inherited `completion` field first for driver reset or watchdog cancellation. The service issues one request. Schedule any retry or resume according to the observed handshake. Use BOS capability discovery before sending LPM to an enumerated device.
+When using UVM, inspect the inherited `completion` field first for driver reset or watchdog cancellation. The sequence defaults to at most three attempts. Set `p_max_attempts` to one for a single request. The direct call defaults to one attempt and accepts an optional `max_attempts` from one through three. It retries a malformed, unexpected or missing handshake only if the bus is idle and the next EXT can start before eight microseconds have elapsed from the end of the previous LPM token. A valid ACK, NYET or STALL ends the request without retry. Use BOS capability discovery before sending LPM to an enumerated device.
 
 [USB 2.0 base specification, sections 7.1.18–7.1.19](https://www.alsa-project.org/files/pub/manuals/usb/usb_20.pdf#page=196)
+
+## Direct-link host L1 resume
+
+An ACK to an L1 request sets `host_lpm_in_l1` and latches HIRD and remote-wake permission on the host interface. On a high-speed link, wire the host's `hs_full_speed_term` into the resolved-bus termination model. Keep data and SOF traffic quiescent until resume completes.
+
+Use `usb20_lpm_resume_seq` or `host_lpm_resume`. With `p_wait_time=0`, the host waits until 60 µs from ACK to allow L1 entry and the minimum residency, then drives K for `50 µs + 75 µs × HIRD`. With a nonzero `p_wait_time`, arm the sequence while the line is idle J and before the device starts remote wake. The service requires permission from the accepted LPM request. It qualifies K for 2.5 µs, then reflects it for `p_reflect_time` (60 µs by default, through 990 µs).
+
+Full-speed exit drives SE0 for two low-speed bit times followed by J. High-speed exit removes full-speed termination during SE0 and restores high-speed idle without a J tail. Both paths wait ten microseconds of recovery before releasing the host service. Resume status is 0 on completion, 1 for an invalid request or unavailable L1 state, 2 for unexpected signaling, 3 when the remote wake wait expires, and 4 on reset. A wait timeout retains the L1 state so the host can rearm or initiate resume.
+
+[USB 2.0 Link Power Management ECN, sections 4.1–4.2](https://kyb.fei.tuke.sk/PSvR/Literatura/USB2.pdf#page=12) · [HIRD encoding table](https://docs.amd.com/r/en-US/ug1087-zynq-ultrascale-registers/PORTPMSC_20-USB3_XHCI-Register)
 
 ## Direct-device L1 responder
 
@@ -46,6 +56,6 @@ The packet stream retains both tokens. `extended_token` identifies the second pa
 
 A single event reports the request and its ACK, NYET or STALL handshake. Check `has_attributes` and `has_response` before using the respective fields. The monitor also publishes an incomplete event when an unrelated packet interrupts the exchange, the observation window expires, or reset aborts it. An orphan or damaged EXT prefix remains visible in the packet stream. Configure `lpm_gap_ticks` to bound the wait from the end of each token to the start of the next packet. Zero selects the monitor's default windows of 17 full-speed or 776 high-speed reference ticks with one reference sample per bit. Ordinary per-packet `decode_limit` still applies during packet decoding.
 
-An observed ACK records the accepted request. Link-state transition timing, resume and remote wake need separate observation. Host-driven resume services and downstream hub PORT_L1 operations remain open. Runtime qualification remains NOT_RUN.
+An observed ACK records the accepted request. Link-state transition timing, resume and remote wake need separate observation. Downstream hub PORT_L1 operations remain open. Runtime qualification remains NOT_RUN.
 
 [USB 2.0 Link Power Management ECN, sections 2.1–2.2](https://kyb.fei.tuke.sk/PSvR/Literatura/USB2.pdf#page=7)
