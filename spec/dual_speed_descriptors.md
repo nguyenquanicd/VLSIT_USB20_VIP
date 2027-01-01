@@ -15,6 +15,33 @@ Type 6 and type 1 require index zero. All four responses honor the host's reques
 
 Existing registrations for strings and other descriptors continue through the ordinary descriptor table. Devices using the original single-speed profile continue through their configured descriptors. An unregistered qualifier or other-speed descriptor returns STALL. The raw host `control_request` can issue descriptor requests with setup values `16'h0600` and `16'h0700 | index` for the two new descriptor types.
 
+## Host discovery
+
+Call `discover_other_speed` once the device has a nonzero address. Supply the EP0 maximum packet size of the current link. The task reads and validates the Device Qualifier, then requests each Other-Speed Configuration header and its full descriptor body. It checks header consistency, interface and endpoint layout, and uniqueness of configuration values within the returned set.
+
+The result contains the raw qualifier, flattened type-7 configuration bytes, descriptor lengths and configuration values in index order. The active host interface map and selected device configuration stay unchanged. Use the configuration lengths to index the flattened queue.
+
+| Status | Meaning |
+| --- | --- |
+| 0 | All advertised other-speed configurations were read. |
+| 1 | Address or current-speed EP0 size is invalid. |
+| 2 | A control transfer failed, including STALL from a device without a qualifier. |
+| 3 | A qualifier or configuration is malformed, inconsistent or duplicated. |
+
+On failure, the configuration output retains only complete descriptors already accepted. The qualifier output contains the bytes returned by its transfer.
+
+~~~systemverilog
+import usb20_vip_pkg::*;
+task automatic inspect_other_speed(usb20_agent agent, bit [6:0] addr, int unsigned ep0_size);
+  usb20_discover_other_speed_seq seq=new();
+  seq.command.p_addr=addr;
+  seq.command.p_mps=ep0_size;
+  seq.start(agent.sequencer);
+  if(seq.command.p_status)
+    $error("Other-speed discovery status %0d",seq.command.p_status);
+endtask
+~~~
+
 Protocol reference [USB 2.0 Specification, §§9.2.6.6, 9.6.2 and 9.6.4](https://www.usb.org/document-library/usb-20-specification).
 
 Runtime qualification remains NOT_RUN.

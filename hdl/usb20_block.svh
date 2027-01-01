@@ -1241,15 +1241,71 @@ task automatic select_configuration(input bit [6:0] addr,input byte unsigned val
   status=0;
 endtask
 
+// Read one descriptor set without mutating the active host map.
+task automatic read_configuration_set(input bit [6:0] addr,input int unsigned mps,
+    input byte unsigned descriptor_type,count,input usb20_service_types::interface_map staged,
+    output logic [31:0] descriptors[$],output int unsigned lengths[$],
+    output byte unsigned values[$],output int unsigned status);
+  logic [31:0] header[$],body_q[$];
+  int unsigned n;
+  bit ok;
+  descriptors.delete(); lengths.delete(); values.delete();
+  for(int idx=0;idx<count;idx++) begin
+    status=2;
+    control_request(addr,{32'h0009_0000,descriptor_type,idx[7:0],16'h0680},mps,header,ok);
+    if(!ok) return;
+    status=3;
+    if(header.size()!=9 || header[0]!==9 || header[1]!==32'(descriptor_type)) return;
+    foreach(header[i]) if($isunknown(header[i]) || header[i]>255) return;
+    n=header[2]+256*header[3];
+    if(n<9 || !header[5] || staged.loaded.exists(header[5])) return;
+    status=2;
+    control_request(addr,{n[15:0],16'b0,descriptor_type,idx[7:0],16'h0680},mps,body_q,ok);
+    if(!ok) return;
+    status=3;
+    if(body_q.size()!=n) return;
+    foreach(header[i]) if(body_q[i]!==header[i]) return;
+    // Types 2 and 7 use the same descriptor body grammar.
+    body_q[1]=2;
+    if(!staged.install(body_q)) return;
+    body_q[1]=descriptor_type;
+    foreach(body_q[i]) descriptors.push_back(body_q[i]);
+    lengths.push_back(n);
+    values.push_back(header[5]);
+  end
+  status=0;
+endtask
+
+task automatic discover_other_speed(input bit [6:0] addr,input int unsigned mps,
+    output logic [31:0] qualifier[$],descriptors[$],output int unsigned lengths[$],
+    output byte unsigned values[$],output int unsigned status);
+  usb20_service_types::interface_map staged=new();
+  bit ok;
+  qualifier.delete(); descriptors.delete(); lengths.delete(); values.delete();
+  status=1;
+  if(!addr || !(mps inside {8,16,32,64}) || (high_speed && mps!=64)) return;
+  status=2;
+  control_request(addr,64'h000a_0000_0600_0680,mps,qualifier,ok);
+  if(!ok) return;
+  status=3;
+  if(qualifier.size()!=10) return;
+  foreach(qualifier[i]) if($isunknown(qualifier[i]) || qualifier[i]>255) return;
+  if(qualifier[0]!=10 || qualifier[1]!=6 || qualifier[2]!=0 || qualifier[3]!=2 ||
+     qualifier[9]!=0 || !qualifier[8] ||
+     !(qualifier[7] inside {8,16,32,64}) || (!high_speed && qualifier[7]!=64)) return;
+  read_configuration_set(addr,mps,7,qualifier[8][7:0],staged,
+                         descriptors,lengths,values,status);
+endtask
+
 // lengths and values use descriptor indices. Append only complete configurations.
 task automatic enumerate_configurations(input bit [6:0] new_addr,input int unsigned recovery_ticks,
   input byte unsigned select_value,input bit select_first,
   output logic [31:0] device_desc[$],descriptors[$],output int unsigned lengths[$],
   output byte unsigned values[$],output int unsigned status);
   usb20_service_types::interface_map staged=new();
-  logic [31:0] prefix_q[$],header[$],body_q[$];
+  logic [31:0] prefix_q[$],body_q[$];
   bit ok;
-  int unsigned mps,n;
+  int unsigned mps;
   device_desc.delete(); descriptors.delete(); lengths.delete(); values.delete();
   status=1;
   if(!new_addr || (select_first && select_value)) return;
@@ -1273,28 +1329,10 @@ task automatic enumerate_configurations(input bit [6:0] new_addr,input int unsig
   if(device_desc.size()!=18 || !device_desc[17]) return;
   foreach(device_desc[i]) if($isunknown(device_desc[i]) || device_desc[i]>255) return;
   foreach(prefix_q[i]) if(device_desc[i]!==prefix_q[i]) return;
-  for(int idx=0;idx<device_desc[17];idx++) begin
-    status=2;
-    control_request(new_addr,{32'h0009_0000,8'h02,idx[7:0],16'h0680},mps,header,ok);
-    if(!ok) return;
-    status=3;
-    if(header.size()!=9 || header[0]!==9 || header[1]!==2) return;
-    foreach(header[i]) if($isunknown(header[i]) || header[i]>255) return;
-    n=header[2]+256*header[3];
-    if(n<9 || !header[5] || staged.loaded.exists(header[5])) return;
-    status=2;
-    control_request(new_addr,{n[15:0],16'b0,8'h02,idx[7:0],16'h0680},mps,body_q,ok);
-    if(!ok) return;
-    status=3;
-    if(body_q.size()!=n) return;
-    foreach(header[i]) if(body_q[i]!==header[i]) return;
-    if(!staged.install(body_q)) return;
-    foreach(body_q[i]) descriptors.push_back(body_q[i]);
-    lengths.push_back(n);
-    values.push_back(header[5]);
-  end
+  read_configuration_set(new_addr,mps,2,device_desc[17][7:0],staged,
+                         descriptors,lengths,values,status);
+  if(status) return;
   interfaces[new_addr]=staged;
-  status=0;
   if(select_first || select_value)
     select_configuration(new_addr,select_first ? values[0] : select_value,mps,status);
 endtask

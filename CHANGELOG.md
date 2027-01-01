@@ -1,6 +1,6 @@
 # Unreleased
 
-Added responder profiles for USB full speed and high speed, including Device Qualifier and Other-Speed Configuration descriptors.
+Added USB full-speed and high-speed responder descriptor profiles and host discovery for Device Qualifier and Other-Speed Configurations.
 
 Initial unverified initiator and pin monitor preview.
 

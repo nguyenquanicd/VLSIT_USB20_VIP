@@ -1082,6 +1082,46 @@ endclass
 typedef usb20_service_seq #(usb20_enumerate_configurations_cmd) usb20_enumerate_configurations_seq;
 
 
+class usb20_discover_other_speed_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_discover_other_speed_cmd)
+  bit [6:0] p_addr;
+  int unsigned p_mps;
+  logic [31:0] p_qualifier[$],p_descriptors[$];
+  int unsigned p_lengths[$];
+  byte unsigned p_values[$];
+  int unsigned p_status;
+
+  function new(string name="usb20_discover_other_speed_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_discover_other_speed_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_addr=src.p_addr;
+    p_mps=src.p_mps;
+    p_qualifier=src.p_qualifier;
+    p_descriptors=src.p_descriptors;
+    p_lengths=src.p_lengths;
+    p_values=src.p_values;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_discover_other_speed_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    return p_addr===other.p_addr && p_mps===other.p_mps &&
+           p_qualifier===other.p_qualifier && p_descriptors===other.p_descriptors &&
+           p_lengths===other.p_lengths && p_values===other.p_values &&
+           p_status===other.p_status && super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.discover_other_speed(p_addr,p_mps,p_qualifier,p_descriptors,p_lengths,p_values,p_status);
+    status=p_status;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_discover_other_speed_cmd) usb20_discover_other_speed_seq;
+
+
 class usb20_select_configuration_cmd extends usb20_service_item;
   `uvm_object_utils(usb20_select_configuration_cmd)
   bit [6:0] p_addr; // input
