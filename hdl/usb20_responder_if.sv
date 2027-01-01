@@ -55,6 +55,10 @@ interface usb20_responder_if  (
   assign dm_out=fs_eof_eop_oe?1'b0:link.dm_out;
   assign oe=link.oe || fs_eof_eop_oe;
   packet descriptors[int],in_queue[16][$];
+  bit dual_speed_descriptors;
+  packet speed_device[2],speed_qualifier[2];
+  packet speed_configuration[bit [8:0]],speed_configuration_by_value[bit [8:0]];
+  int unsigned speed_config_count[2];
   logic [31:0] control[$];
   localparam int HUB_DESCRIPTOR_KEY=16'h2900;
   localparam int SET_HUB_DESCRIPTOR=7;
@@ -122,6 +126,12 @@ interface usb20_responder_if  (
 
   function automatic bit can_remote_wake();
     if(!configuration) return 0;
+    if(dual_speed_descriptors) begin
+      bit [8:0] key;
+      key={high_speed,configuration[7:0]};
+      if(!speed_configuration_by_value.exists(key)) return 0;
+      return speed_configuration_by_value[key].data[7][5];
+    end
     if(remote_wakeup_by_config.exists(configuration))
       return remote_wakeup_by_config[configuration];
     return remote_wakeup_capable;
@@ -189,12 +199,12 @@ interface usb20_responder_if  (
     if(!ep || ep>15 || !out_queue[ep].size()) return 0;
     result=out_queue[ep].pop_front(); return 1;
   endfunction
-  usb20_service_types::interface_map interfaces=new();
+  usb20_service_types::interface_map interfaces=new(),speed_interfaces[2];
   int pending_interface=-1;
   byte unsigned pending_alt;
   function automatic bit add_configuration(input byte unsigned idx,input logic [31:0] bytes[$]);
     packet desc;
-    if(configuration || descriptors.exists({8'h02,idx}) || bytes.size()<9 ||
+    if(dual_speed_descriptors || configuration || descriptors.exists({8'h02,idx}) || bytes.size()<9 ||
        interfaces.loaded.exists(bytes[5])) return 0;
     if(!interfaces.install(bytes)) return 0;
     desc=new(); desc.data=bytes; desc.count=bytes.size();
@@ -202,6 +212,71 @@ interface usb20_responder_if  (
     remote_wakeup_by_config[bytes[5]]=bytes[7][5];
     return 1;
   endfunction
+  function automatic bit valid_speed_device(input logic [31:0] bytes[$],input bit hs);
+    if(bytes.size()!=18) return 0;
+    foreach(bytes[i]) if($isunknown(bytes[i]) || bytes[i]>255) return 0;
+    return bytes[0]==18 && bytes[1]==1 && bytes[2]==0 && bytes[3]==2 &&
+           bytes[17]!=0 && (hs?bytes[7]==64:(bytes[7] inside {8,16,32,64}));
+  endfunction
+
+  function automatic bit configure_dual_speed(input logic [31:0] fs_device[$],hs_device[$]);
+    if(running || dual_speed_descriptors || interfaces.loaded.num() ||
+       !valid_speed_device(fs_device,0) || !valid_speed_device(hs_device,1)) return 0;
+    for(int i=8;i<=16;i++) if(fs_device[i]!=hs_device[i]) return 0;
+    foreach(speed_device[i]) begin
+      speed_interfaces[i]=new();
+      speed_device[i]=new();
+      speed_qualifier[i]=new();
+      speed_config_count[i]=0;
+      if(i) speed_device[i].data=hs_device;
+      else speed_device[i].data=fs_device;
+      speed_device[i].count=18;
+    end
+    foreach(speed_qualifier[i]) begin
+      packet other;
+      other=speed_device[1-i];
+      speed_qualifier[i].data='{10,6,other.data[2],other.data[3],other.data[4],
+                                other.data[5],other.data[6],other.data[7],other.data[17],0};
+      speed_qualifier[i].count=10;
+    end
+    dual_speed_descriptors=1;
+    return 1;
+  endfunction
+
+  function automatic bit add_speed_configuration(input bit hs,input byte unsigned idx,
+      input logic [31:0] bytes[$]);
+    packet desc;
+    if(running || !dual_speed_descriptors || idx!=speed_config_count[hs] ||
+       idx>=speed_device[hs].data[17] || bytes.size()<9 ||
+       speed_interfaces[hs].loaded.exists(bytes[5])) return 0;
+    if(!speed_interfaces[hs].install(bytes)) return 0;
+    desc=new(); desc.data=bytes; desc.count=bytes.size();
+    speed_configuration[{hs,idx}]=desc;
+    speed_configuration_by_value[{hs,bytes[5][7:0]}]=desc;
+    speed_config_count[hs]++;
+    return 1;
+  endfunction
+
+  function automatic packet speed_descriptor(input byte unsigned kind,idx);
+    bit [8:0] key;
+    case(kind)
+      1: if(!idx) return speed_device[high_speed];
+      6: if(!idx) return speed_qualifier[high_speed];
+      2,7: begin
+        key={(kind==7 ? !high_speed : high_speed),idx};
+        if(speed_configuration.exists(key)) return speed_configuration[key];
+      end
+      default: ;
+    endcase
+    return null;
+  endfunction
+
+  function automatic void select_speed_profile();
+    if(!dual_speed_descriptors) return;
+    interfaces=speed_interfaces[high_speed];
+    max_packet=speed_device[high_speed].data[7];
+  endfunction
+
   function automatic void update_types();
     if(interfaces.loaded.num()) {iso_in,iso_out}=interfaces.active.iso;
   endfunction
@@ -1229,7 +1304,11 @@ interface usb20_responder_if  (
     foreach(port_work[i]) while(port_work[i].try_get(stale)) begin end
     control_out.delete(); class_pending=-1; pending_hub_descriptor=null;
     translated.delete(); partial_iso.delete();
-    pending_interface=-1; interfaces.configure(0); update_types();
+    pending_interface=-1;
+    if(dual_speed_descriptors)
+      foreach(speed_interfaces[i]) speed_interfaces[i].configure(0);
+    select_speed_profile();
+    interfaces.configure(0); update_types();
     pending_configuration=-1; pending_halt=-1; halt_in=0; halt_out=0;
     pending_remote_wakeup=-1; remote_wakeup_enabled=0; fs_wakeup_busy=0;
     clear_hub_status_wake();
@@ -1265,6 +1344,10 @@ interface usb20_responder_if  (
     bit [11:0] interrupt_key;
     bit periodic_out;
     realtime sop;
+    if(dual_speed_descriptors && interfaces!=speed_interfaces[high_speed]) begin
+      select_speed_profile();
+      update_types();
+    end
     link.high_speed=high_speed;
     link.fs_pre_decode=fs_repeater_enable && !high_speed;
     if(link.fs_pre_decode) wait((|fs_ls_returning)!==1'b1);
@@ -1393,7 +1476,13 @@ interface usb20_responder_if  (
           6: begin
             int key,length;
             key=payload[3]*256+payload[2]; length=payload[6]+256*payload[7];
-            if(descriptors.exists(key)) begin
+            if(dual_speed_descriptors && (payload[3] inside {1,2,6,7})) begin
+              packet desc;
+              desc=speed_descriptor(payload[3],payload[2]);
+              if(desc==null || payload[0]!=8'h80 || payload[4] || payload[5]) stalled[0]=1;
+              else foreach(desc.data[i]) if(i<length)
+                control.push_back(payload[3]==7 && i==1 ? 32'd7 : desc.data[i]);
+            end else if(descriptors.exists(key)) begin
               foreach(descriptors[key].data[i]) if(i<length) control.push_back(descriptors[key].data[i]);
             end else stalled[0]=1;
           end
@@ -1890,6 +1979,10 @@ interface usb20_responder_if  (
 
   task automatic serve();
     if(running) $fatal(1,"Responder already active");
+    if(dual_speed_descriptors)
+      foreach(speed_device[i])
+        if(speed_config_count[i]!=speed_device[i].data[17])
+          $fatal(1,"USB dual-speed registration requires all advertised configurations");
     running=1;
     idle();
     forever begin

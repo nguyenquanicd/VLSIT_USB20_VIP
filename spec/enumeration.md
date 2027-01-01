@@ -23,6 +23,8 @@ Use select_configuration with the EP0 packet size from device_desc[7] to switch 
 | 3 | Descriptor malformed, inconsistent or duplicate |
 | 4 | Readback failed or disagreed after SET_CONFIGURATION. Host state reflects the acknowledged SET. Reconcile before endpoint traffic |
 
+Devices with both FS and HS profiles can register [speed-aware descriptors](dual_speed_descriptors.md).
+
 ## UVM example
 
 Discover without activating, then select the last advertised value.

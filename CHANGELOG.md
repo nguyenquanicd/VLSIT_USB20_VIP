@@ -1,5 +1,7 @@
 # Unreleased
 
+Added responder profiles for USB full speed and high speed, including Device Qualifier and Other-Speed Configuration descriptors.
+
 Initial unverified initiator and pin monitor preview.
 
 ## Unreleased block API
