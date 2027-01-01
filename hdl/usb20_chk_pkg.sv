@@ -4,6 +4,8 @@ package usb20_chk_pkg;
   localparam string CHECK_ID = `USB20_VIP_CHECK_ID;
   localparam bit [3:0] EXT_PID=4'h0, LPM_SUBPID=4'h3;
   localparam int unsigned LPM_FS_RESPONSE_TICKS=17, LPM_HS_RESPONSE_TICKS=776;
+  localparam time LPM_LS_RETRY_START=16us;
+  localparam time LPM_LS_PREFIX_BUDGET=28us;
   typedef enum bit [1:0] {
     HUB_LPM_ENTER,HUB_LPM_RESUME,HUB_LPM_ACK_CHANGE
   } hub_lpm_action_t;

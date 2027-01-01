@@ -134,7 +134,7 @@ interface usb20_if(input logic clk, rst_n);
   bit high_speed=0;
   bit hs_full_speed_term=0,hs_reset_probe=0;
   bit fs_low_speed_active=0,fs_pre_decode=0;
-  bit host_lpm_in_l1;
+  bit host_lpm_in_l1,lpm_low_speed;
   realtime host_lpm_residency_until;
   usb20_chk_pkg::lpm_attributes_t host_lpm_accepted;
 

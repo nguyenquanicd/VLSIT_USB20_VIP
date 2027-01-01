@@ -352,6 +352,7 @@ task automatic host_lpm_request(
   bit completed;
   response_pid=0; status=1; completed=0;
   if(rst_n!==1 || oe!==0 || fs_low_speed_active || host_lpm_in_l1 ||
+     (high_speed && lpm_low_speed) ||
      $isunknown({addr,ep,attributes}) || attributes.reserved!=0 ||
      response_ticks>32'hffff_ffbf || !(max_attempts inside {[1:3]})) return;
   wait_ticks=response_ticks ? response_ticks :
@@ -386,7 +387,8 @@ task automatic host_lpm_request(
           end
           // Leave the receive-to-transmit gap before another service or retry.
           repeat(high_speed?8:2) tick();
-          if(!status || $realtime-token_finished>=8us || {dp_in,dm_in}!== (high_speed?2'b00:2'b10))
+          if(!status || $realtime-token_finished>=(lpm_low_speed?LPM_LS_RETRY_START:8us) ||
+             {dp_in,dm_in}!== (high_speed?2'b00:2'b10))
             break;
         end
         completed=1;
@@ -1727,7 +1729,7 @@ task automatic host_lpm_resume(input time wait_time,reflect_time,
   realtime remaining;
   done=0; detected=0; status=1;
   if(rst_n!==1) begin status=4; return; end
-  if(!host_lpm_in_l1 || oe!==0 || fs_low_speed_active ||
+  if(!host_lpm_in_l1 || oe!==0 || fs_low_speed_active || (high_speed && lpm_low_speed) ||
      $isunknown({wait_time,reflect_time}) ||
      (wait_time && (!host_lpm_accepted.remote_wake ||
                     reflect_time<60us || reflect_time>990us))) return;

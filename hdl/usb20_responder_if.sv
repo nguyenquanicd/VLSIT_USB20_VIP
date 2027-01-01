@@ -43,7 +43,10 @@ interface usb20_responder_if  (
   usb20_if link(clk,rst_n);
   bit high_speed=0,split_hub=0,fs_repeater_enable=0;
   bit fs_pre_active,fs_pre_payload;
-  bit lpm_enable,lpm_busy;
+  bit lpm_enable,lpm_busy,lpm_low_speed;
+  bit lpm_ls_retry_rx;
+  realtime lpm_ls_retry_until;
+  bit [3:0] lpm_accepted_ep;
   bit lpm_entry_pending,lpm_duplicate_window,lpm_asleep,lpm_hs_eor,lpm_wake_busy,lpm_bus_reset;
   realtime lpm_enter_at,lpm_entered_at;
   usb20_chk_pkg::lpm_attributes_t lpm_accepted;
@@ -729,7 +732,7 @@ interface usb20_responder_if  (
     end
     if(port_l1[port_no]) begin control='{0}; return; end
     if(!port_work.exists(port_no) || !port_connected[port_no] ||
-       !hub_port_power_ready(port_no) || port_low_speed[port_no] ||
+       !hub_port_power_ready(port_no) ||
        port_routes_paused(port_no) || tt_active.exists(port_no) || tt_wire_busy[port_no]) begin
       control='{32'h11};
       return;
@@ -1384,7 +1387,8 @@ interface usb20_responder_if  (
 
     packet stale;
     lpm_entry_pending=0; lpm_duplicate_window=0; lpm_asleep=0; lpm_hs_eor=0;
-    lpm_wake_busy=0; lpm_bus_reset=0; lpm_accepted='0;
+    lpm_wake_busy=0; lpm_bus_reset=0; lpm_accepted='0; lpm_accepted_ep=0;
+    lpm_ls_retry_rx=0; lpm_ls_retry_until=0;
     lpm_entries=0; lpm_resumes=0; lpm_wake_signals=0;
     iso_boundary(1);
     saved_token=0; frame_seen=0; translating.delete();
@@ -1451,30 +1455,46 @@ interface usb20_responder_if  (
     fs_pre_active=0;
   endtask
 
-  task automatic respond_lpm(input logic [31:0] prefix);
+  task automatic respond_lpm(input logic [31:0] prefix,input realtime prefix_sop);
     import usb20_chk_pkg::*;
     logic [31:0] payload[$],info[$];
     int unsigned rc,gap_ticks;
     bit [3:0] reply_pid;
     lpm_attributes_t attributes;
     gap_ticks=high_speed?LPM_HS_RESPONSE_TICKS:LPM_FS_RESPONSE_TICKS;
-    lpm_duplicate_window=lpm_entry_pending;
+    lpm_duplicate_window=lpm_entry_pending || lpm_asleep;
     link.capture_frame(payload,info,rc,gap_ticks+96,gap_ticks,1,1);
     if(!rc && info.size()==2 && info[0]==LPM_SUBPID && info[1]==1 && payload.size()==1 &&
        prefix[6:0]==device_address) begin
       attributes=lpm_attributes_t'(payload[0][10:0]);
-      if(attributes.link_state!=4'd1) reply_pid=14;
-      else if(lpm_entry_pending) reply_pid=(attributes===lpm_accepted)?2:6;
+      if(lpm_asleep) begin
+        if(!lpm_low_speed || !lpm_ls_retry_rx || prefix_sop>lpm_ls_retry_until ||
+           attributes!==lpm_accepted || prefix[10:7]!=lpm_accepted_ep) begin
+          lpm_duplicate_window=0;
+          return;
+        end
+        reply_pid=2;
+      end else if(attributes.link_state!=4'd1) reply_pid=14;
+      else if(lpm_entry_pending)
+        reply_pid=(attributes===lpm_accepted && prefix[10:7]==lpm_accepted_ep)?2:6;
       else reply_pid=lpm_busy?6:2;
       repeat(high_speed?8:2) link.tick();
       link.emit_packet_pid(reply_pid);
       link.finish_packet(0);
       if(reply_pid==2) begin
         lpm_accepted=attributes;
-        lpm_enter_at=$realtime+9us;
-        lpm_entry_pending=1;
+        lpm_accepted_ep=prefix[10:7];
+        if(lpm_low_speed) begin
+          lpm_ls_retry_until=$realtime+LPM_LS_RETRY_START;
+          lpm_ls_retry_rx=1;
+        end
+        if(lpm_asleep) lpm_entered_at=$realtime+9us;
+        else begin
+          lpm_enter_at=$realtime+9us;
+          lpm_entry_pending=1;
+        end
       end
-    end else save_token(payload,info,rc);
+    end else if(!lpm_asleep) save_token(payload,info,rc);
     lpm_duplicate_window=0;
   endtask
 
@@ -1500,15 +1520,16 @@ interface usb20_responder_if  (
       link.capture_frame(payload,info,rc,0,0,lpm_enable && !hub_class_active());
       sop=link.last_packet_sop;
     end
-    if(!rc && info.size() && info[0]==12 && link.fs_pre_decode) begin
+    if(!lpm_asleep && !rc && info.size() && info[0]==12 && link.fs_pre_decode) begin
       handle_fs_pre();
       return;
     end
     if(rc || !info.size() || !payload.size()) return;
     pid=info[0]; ep=payload[0][10:7];
     if(pid==usb20_chk_pkg::EXT_PID && lpm_enable && !hub_class_active()) begin
-      respond_lpm(payload[0]); return;
+      respond_lpm(payload[0],sop); return;
     end
+    if(lpm_asleep) return;
     if(split_hub && high_speed && pid==8) begin split_service(payload[0]); return; end
     if(pid==5) begin
       track_synch_sof(payload[0][10:0]);
@@ -2052,6 +2073,9 @@ interface usb20_responder_if  (
       while(!resumed) begin
         link.sample_edge();
         observed={dp_in,dm_in};
+        if(lpm_ls_retry_rx && !lpm_duplicate_window &&
+           $realtime>=lpm_ls_retry_until+usb20_chk_pkg::LPM_LS_PREFIX_BUDGET)
+          lpm_ls_retry_rx=0;
         if(observed!==previous) begin
           if(previous===2'b01 && observed===2'b00) begin
             qualified_eor=line_since-lpm_entered_at>=50us &&
@@ -2075,7 +2099,7 @@ interface usb20_responder_if  (
         end
       end
       #10us;
-      lpm_asleep=0; lpm_hs_eor=0;
+      lpm_asleep=0; lpm_hs_eor=0; lpm_ls_retry_rx=0;
       lpm_resumes++;
     end
   endtask
@@ -2086,7 +2110,7 @@ interface usb20_responder_if  (
     status=2; sent=0; epoch=reset_epoch;
     if(rst_n!==1) begin status=4; return; end
     if(!running || !lpm_asleep || lpm_hs_eor || !lpm_accepted.remote_wake ||
-       lpm_wake_busy || link.oe!==0 || {dp_in,dm_in}!==2'b10 ||
+       lpm_wake_busy || lpm_duplicate_window || link.oe!==0 || {dp_in,dm_in}!==2'b10 ||
        $realtime-lpm_entered_at<50us) return;
     lpm_wake_busy=1;
     {link.dp_out,link.dm_out}=2'b01; link.oe=1;
@@ -2103,12 +2127,12 @@ interface usb20_responder_if  (
 
   task automatic serve_awake();
     forever begin
-      wait(!fs_suspended && !hs_suspended && !lpm_asleep);
+      wait(!fs_suspended && !hs_suspended && (!lpm_asleep || lpm_ls_retry_rx));
       if(device_test_mode) link.run_hs_test_mode(device_test_mode,1);
       fork begin
         fork
           begin forever respond(); end
-          wait(fs_suspended || hs_suspended || lpm_asleep || device_test_mode!=0);
+          wait(fs_suspended || hs_suspended || (lpm_asleep && !lpm_ls_retry_rx) || device_test_mode!=0);
         join_any
         disable fork;
       end join
@@ -2201,6 +2225,8 @@ interface usb20_responder_if  (
 
   task automatic serve();
     if(running) $fatal(1,"Responder already active");
+    if(lpm_low_speed && (high_speed || hs_chirp_enable || fs_repeater_enable || split_hub))
+      $fatal(1,"Low-Speed LPM requires a direct Low-Speed device profile");
     if(dual_speed_descriptors)
       foreach(speed_device[i])
         if(speed_config_count[i]!=speed_device[i].data[17])
@@ -2433,6 +2459,7 @@ module usb20_tt_port #(parameter int PORT_NO=1,parameter bit LOW_SPEED=0,
     int unsigned status;
     attributes='{reserved:0,remote_wake:item.meta[4],hird:item.meta[3:0],link_state:1};
     bus.high_speed=hub.port_high_speed[PORT_NO];
+    bus.lpm_low_speed=low_speed;
     fork
       begin
         bus.tick();

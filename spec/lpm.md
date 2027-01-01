@@ -14,7 +14,7 @@ On success, inspect `p_capability.bcd_usb`, `bos_available`, `usb20_extension`, 
 
 Use `usb20_lpm_request_seq` on the normal sequencer, or call `usb20_if.host_lpm_request` while the caller exclusively owns the full-speed or high-speed link. Select the speed before the service. Supply the target address and endpoint. The UVM command defaults to endpoint zero, link state L1, HIRD zero and remote wake disabled. To change the requested state or wake policy, set the corresponding members of `p_attributes`. Keep its reserved bits zero.
 
-The service emits the EXT token with address and endpoint, waits the host inter-packet interval, then emits a distinct LPM subpacket with its own CRC5. The start-of-response wait defaults to 17 full-speed or 776 high-speed reference ticks at one tick per bit. Set `p_response_ticks` to override the start window. A separate bounded receive interval allows a handshake that starts at the end of the window to finish.
+The service emits the EXT token with address and endpoint, waits the host inter-packet interval, then emits a distinct LPM subpacket with its own CRC5. The start-of-response wait defaults to 17 Low-/Full-Speed or 776 High-Speed reference ticks at one tick per bit. Set `p_response_ticks` to override the start window. A separate bounded receive interval allows a handshake that starts at the end of the window to finish.
 
 | Status | Meaning |
 | --- | --- |
@@ -24,7 +24,7 @@ The service emits the EXT token with address and endpoint, waits the host inter-
 | 3 | No complete handshake within the receive budget. |
 | 4 | Direct call interrupted by reset. |
 
-When using UVM, inspect the inherited `completion` field first for driver reset or watchdog cancellation. The sequence defaults to at most three attempts. Set `p_max_attempts` to one for a single request. The direct call defaults to one attempt and accepts an optional `max_attempts` from one through three. It retries a malformed, unexpected or missing handshake only if the bus is idle and the next EXT can start before eight microseconds have elapsed from the end of the previous LPM token. A valid ACK, NYET or STALL ends the request without retry. Use BOS capability discovery before sending LPM to an enumerated device.
+When using UVM, inspect the inherited `completion` field first for driver reset or watchdog cancellation. The sequence defaults to at most three attempts. Set `p_max_attempts` to one for a single request. The direct call defaults to one attempt and accepts an optional `max_attempts` from one through three. It retries a malformed, unexpected or missing handshake only if the bus is idle and the next EXT can start before the retry window expires from the end of the previous LPM token. The model uses eight microseconds at Full-Speed and High-Speed, and the Low-Speed window described below. A valid ACK, NYET or STALL ends the request without retry. Use BOS capability discovery before sending LPM to an enumerated device.
 
 [USB 2.0 base specification, sections 7.1.18–7.1.19](https://www.alsa-project.org/files/pub/manuals/usb/usb_20.pdf#page=196)
 
@@ -50,7 +50,7 @@ To generate a device wake, call `lpm_request_remote_wakeup(status)` after the re
 
 ## Hub downstream PORT_L1
 
-Enable `hub_lpm_enable` on a hub responder with connected Full-Speed or High-Speed port workers. Configure and address the hub before issuing a port command. For a High-Speed downstream port, supply the hub's High-Speed reference clock and use `hub.port_l1_full_speed_term[port]` in the resolved termination model. The controls below exercise the HIRD profile.
+Enable `hub_lpm_enable` on a hub responder with connected Low-Speed, Full-Speed or High-Speed port workers. Configure and address the hub before issuing a port command. For a High-Speed downstream port, supply the hub's High-Speed reference clock and use `hub.port_l1_full_speed_term[port]` in the resolved termination model. The controls below exercise the HIRD profile.
 
 | UVM action in `usb20_hub_lpm_seq` | Hub request |
 | --- | --- |
@@ -62,13 +62,25 @@ Supply `p_hub_addr`, `p_port` (1–15) and the hub's EP0 maximum packet size. En
 
 The hub stops forwarding to the selected port while it requests L1. EP0 NAKs data-stage INs until the worker finishes. The host service retries those INs up to `p_nak_retries` (default 32) without repeating SETUP. On a successful control transfer, the entry completion byte is 00h for ACK or a port already in L1, 10h for NYET, 11h for timeout or an ineligible port, and 30h for STALL. Other ports continue independently.
 
-Port GET_STATUS exposes L1 at bit 5 of `wPortStatus`. An accepted downstream wake or host-issued clear resumes the selected port. Completion clears its L1 status, sets bit 5 of `wPortChange` and signals the hub status endpoint. The change latch is cleared by `HUB_LPM_ACK_CHANGE`. Low-Speed LPM, BESL timings and an upstream hub in L1 have separate remaining scope.
+Port GET_STATUS exposes L1 at bit 5 of `wPortStatus`. An accepted downstream wake or host-issued clear resumes the selected port. Completion clears its L1 status, sets bit 5 of `wPortChange` and signals the hub status endpoint. The change latch is cleared by `HUB_LPM_ACK_CHANGE`. BESL timing and an upstream hub in L1 have separate remaining scope.
 
 [USB 2.0 Link Power Management ECN, section 4.10](https://kyb.fei.tuke.sk/PSvR/Literatura/USB2.pdf#page=24) · [USB 2.0 LPM errata, Set-and-Test request and completion codes](https://git.nefarius.at/nefarius/USB-Bluetooth-Specs/media/commit/44dc511c13f5feba7fb91625e8acb1775f3ddefe/usb_20_0702115/USB2-LPM-Errata-final.pdf#page=6)
 
+## Low-Speed LPM
+
+For a direct Low-Speed bench, clock `usb20_if` and `usb20_responder_if` at the Low-Speed bit rate and set `lpm_low_speed=1` on both endpoints. The packet engines use normalized polarity: connect the internal DP signal to physical D− and internal DM to physical D+ in both directions. The `usb20_tt_port` wiring performs this normalization for a Low-Speed downstream device. Leave the ordinary direct-link LPM enable and BOS configuration in place.
+
+A Low-Speed host still waits in bit times for the handshake. It allows an error retry to begin within a 16 µs model window from the end of the previous LPM subpacket, including the response timeout and turnaround. The Low-Speed responder admits a retry whose EXT starts in its bounded replay window and whose endpoint and LPM attributes match the request it acknowledged. It can re-ACK that retry during nominal L1 entry and restart minimum-residency timing. Normal traffic remains gated in L1. Resume drives normalized K and uses the Low-Speed SE0/J end-of-resume waveform on the physical link.
+
+On a Low-Speed hub port, issue the same Set-and-Test or Clear request to the hub. The port worker uses the Low-Speed clock and normalized polarity for the downstream LPM exchange. The hub's EP0 remains at the hub's own speed.
+
+Set `monitor_low_speed=1` for Low-Speed packet and LPM events. If the passive input pins carry physical rather than normalized polarity, also set `monitor_swap_ls_input=1`. Locally driven outputs of the normalized interface and raw pin samples retain their original ordering.
+
+[USB 2.0 LPM errata, Low-Speed retry timing](https://git.nefarius.at/nefarius/USB-Bluetooth-Specs/media/commit/44dc511c13f5feba7fb91625e8acb1775f3ddefe/usb_20_0702115/USB2-LPM-Errata-final.pdf#page=7)
+
 ## Passive transaction decode
 
-Set `usb20_cfg.monitor_lpm=1` on a full-speed or high-speed monitor. Set `monitor_hs` to match the link. Subscribe to `agent.monitor.lpm_events` to receive `usb20_lpm_event` observations. The decoder checks the 24-bit EXT token and the following 24-bit extended token independently, including PID complement and CRC5. It uses the EXT packet's address and endpoint, and the LPM subpacket's `link_state`, `hird`, `remote_wake` and reserved bits.
+Set `usb20_cfg.monitor_lpm=1` and configure the monitor's speed with `monitor_hs` or `monitor_low_speed`. Subscribe to `agent.monitor.lpm_events` to receive `usb20_lpm_event` observations. The decoder checks the 24-bit EXT token and the following 24-bit extended token independently, including PID complement and CRC5. It uses the EXT packet's address and endpoint, and the LPM subpacket's `link_state`, `hird`, `remote_wake` and reserved bits.
 
 The packet stream retains both tokens. `extended_token` identifies the second packet. Its `frame_number` field holds the raw 11 attribute bits. The monitor interprets the LPM subPID in the context of a valid EXT token because the same PID bits identify DATA0 in an ordinary packet.
 
