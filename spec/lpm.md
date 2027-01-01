@@ -24,9 +24,19 @@ The service emits the EXT token with address and endpoint, waits the host inter-
 | 3 | No complete handshake within the receive budget. |
 | 4 | Direct call interrupted by reset. |
 
-When using UVM, inspect the inherited `completion` field first for driver reset or watchdog cancellation. The service issues one request. Schedule any retry or resume according to the observed handshake. Use BOS capability discovery before sending LPM to an enumerated device. Responder L1 behavior is tracked separately.
+When using UVM, inspect the inherited `completion` field first for driver reset or watchdog cancellation. The service issues one request. Schedule any retry or resume according to the observed handshake. Use BOS capability discovery before sending LPM to an enumerated device.
 
 [USB 2.0 base specification, sections 7.1.18–7.1.19](https://www.alsa-project.org/files/pub/manuals/usb/usb_20.pdf#page=196)
+
+## Direct-device L1 responder
+
+Set `lpm_enable=1` on a direct full-speed or high-speed `usb20_responder_if` before `serve()`. Configure BOS separately for an enumerated device that advertises the feature. The responder checks both token CRC5 fields and the EXT address. It sends ACK to accept L1, NYET when `lpm_busy` is set, or STALL for an unsupported link state. Unsupported or damaged extensions elicit no handshake. During the post-ACK retry window the responder can acknowledge the same LPM request again.
+
+The responder starts L1 entry after a nominal 9 µs delay from ACK. While `lpm_asleep` is set it suppresses normal traffic and retains the current address, configuration and data toggles. For a high-speed link, wire `hs_full_speed_term` into the resolved bus termination model. L1 uses full-speed idle J and K signaling at both speeds. After the minimum 50 µs L1 residency, a qualified K followed by the speed-appropriate end of resume starts a 10 µs recovery interval. At full speed the end is two low-speed bit times of SE0 followed by J. At high speed it is the transition to high-speed idle SE0.
+
+To generate a device wake, call `lpm_request_remote_wakeup(status)` after the residency interval. The accepted LPM request must have set `bRemoteWake`. The responder drives K for 50 µs and releases the bus for the host's continuation of resume. A K pulse alone leaves the responder in L1. Inspect `lpm_entries`, `lpm_resumes` and `lpm_wake_signals` for counts since reset. Wake status is 0 when the pulse finishes, 2 when the link or authorization is ineligible, and 4 when reset interrupts the request.
+
+[USB 2.0 Link Power Management ECN, sections 4.1–4.2 and Table 4-6](https://kyb.fei.tuke.sk/PSvR/Literatura/USB2.pdf#page=23)
 
 ## Passive transaction decode
 
@@ -36,6 +46,6 @@ The packet stream retains both tokens. `extended_token` identifies the second pa
 
 A single event reports the request and its ACK, NYET or STALL handshake. Check `has_attributes` and `has_response` before using the respective fields. The monitor also publishes an incomplete event when an unrelated packet interrupts the exchange, the observation window expires, or reset aborts it. An orphan or damaged EXT prefix remains visible in the packet stream. Configure `lpm_gap_ticks` to bound the wait from the end of each token to the start of the next packet. Zero selects the monitor's default windows of 17 full-speed or 776 high-speed reference ticks with one reference sample per bit. Ordinary per-packet `decode_limit` still applies during packet decoding.
 
-An observed ACK records the accepted request. Link-state transition timing, resume and remote wake need separate observation. Responder L1 behavior remains open. Runtime qualification remains NOT_RUN.
+An observed ACK records the accepted request. Link-state transition timing, resume and remote wake need separate observation. Host-driven resume services and downstream hub PORT_L1 operations remain open. Runtime qualification remains NOT_RUN.
 
 [USB 2.0 Link Power Management ECN, sections 2.1–2.2](https://kyb.fei.tuke.sk/PSvR/Literatura/USB2.pdf#page=7)

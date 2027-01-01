@@ -79,11 +79,12 @@ usb20_service_types::iso_pipe iso_rx;
 realtime last_packet_sop;
 
 task automatic capture_frame(output logic [31:0] words[$],responses[$],
-                             output int unsigned status,input int unsigned timeout_override=0,start_budget=0);
+                             output int unsigned status,input int unsigned timeout_override=0,start_budget=0,
+                             input bit accept_ext=0,expect_lpm=0);
   bit done;
   fork begin
     fork
-      begin receive_packet(words,responses,status,start_budget); done=1; end
+      begin receive_packet(words,responses,status,start_budget,accept_ext,expect_lpm); done=1; end
       repeat(timeout_override?timeout_override:
              capture_timeout?capture_timeout:transaction_cost(1024)+512) tick();
     join_any
@@ -110,14 +111,15 @@ endtask
 task automatic receive_packet(
     output logic [31:0] words[$],
     output logic [31:0] responses[$],
-    output int unsigned status,input int unsigned start_budget=0);
+    output int unsigned status,input int unsigned start_budget=0,
+    input bit accept_ext=0,expect_lpm=0);
 
   logic stream[$];
   logic last_dp,v,mix;
   logic [7:0] b;
   logic [15:0] crc;
   int run_len,n;
-  bit started;
+  bit started,lpm_subpacket;
   status=0; words.delete(); responses.delete(); oe=0;
   if(high_speed) begin
     logic raw[$];
@@ -192,9 +194,11 @@ task automatic receive_packet(
   for(int j=0;j<8;j++) b[j]=stream[8+j];
   if(b[7:4]!==~b[3:0]) status=2;
   responses.push_back(b[3:0]);
-  // PING has a token payload despite its special PID group.
+  lpm_subpacket=expect_lpm && b==8'hc3 && n==32;
+  if(lpm_subpacket) responses.push_back(1);
+  // PING and EXT have token payloads despite their special PID group.
   if(b==8'hb4 && !high_speed) begin status=2; return; end
-  case(b==8'hb4 ? 2'd1:b[1:0])
+  case((b==8'hb4 || (accept_ext && b==8'hf0) || lpm_subpacket) ? 2'd1 : b[1:0])
     0: begin
       if(high_speed && b==8'h3c && n==16) return;
       if(!high_speed || b!=8'h78 || n!=40) begin status=2; return; end
