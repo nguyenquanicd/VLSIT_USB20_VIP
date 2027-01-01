@@ -598,6 +598,7 @@ class usb20_monitor extends uvm_monitor;
           if(ext_prefix) begin
             frame.address=frame.frame_number[6:0];
             frame.endpoint=frame.frame_number[10:7];
+            if(frame.endpoint!=0) frame.malformed=1;
           end else if(frame.pid!=usb20_chk_pkg::LPM_SUBPID) frame.malformed=1;
         end
       end else if(frame.pid[1:0]==3 && n>=24) begin

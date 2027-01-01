@@ -24,7 +24,7 @@ For a downstream hub port, call `configure_port_lpm_besl(port)` before serving h
 
 ## Host request service
 
-Use `usb20_lpm_request_seq` on the normal sequencer, or call `usb20_if.host_lpm_request` while the caller exclusively owns the full-speed or high-speed link. Select the speed before the service. Supply the target address and endpoint. The UVM command defaults to endpoint zero, link state L1, HIRD zero and remote wake disabled. To change the requested state or wake policy, set the corresponding members of `p_attributes`. Keep its reserved bits zero.
+Use `usb20_lpm_request_seq` on the normal sequencer, or call `usb20_if.host_lpm_request` while the caller exclusively owns the full-speed or high-speed link. Select the speed before the service. Supply the target address and use endpoint zero. The UVM command defaults to endpoint zero, link state L1, HIRD zero and remote wake disabled. To change the requested state or wake policy, set the corresponding members of `p_attributes`. Keep its reserved bits zero.
 
 The service emits the EXT token with address and endpoint, waits the host inter-packet interval, then emits a distinct LPM subpacket with its own CRC5. The start-of-response wait defaults to 17 Low-/Full-Speed or 776 High-Speed reference ticks at one tick per bit. Set `p_response_ticks` to override the start window. A separate bounded receive interval allows a handshake that starts at the end of the window to finish.
 
@@ -74,9 +74,21 @@ Supply `p_hub_addr`, `p_port` (1–15) and the hub's EP0 maximum packet size. En
 
 The hub stops forwarding to the selected port while it requests L1. EP0 NAKs data-stage INs until the worker finishes. The host service retries those INs up to `p_nak_retries` (default 32) without repeating SETUP. On a successful control transfer, the entry completion byte is 00h for ACK or a port already in L1, 10h for NYET, 11h for timeout or an ineligible port, and 30h for STALL. Other ports continue independently.
 
-Port GET_STATUS exposes L1 at bit 5 of `wPortStatus`. An accepted downstream wake or host-issued clear resumes the selected port. Completion clears its L1 status, sets bit 5 of `wPortChange` and signals the hub status endpoint. The change latch is cleared by `HUB_LPM_ACK_CHANGE`. An upstream hub in L1 and multi-hop wake have separate remaining scope.
+Port GET_STATUS exposes L1 at bit 5 of `wPortStatus`. An accepted downstream wake or host-issued clear resumes the selected port. Completion clears its L1 status, sets bit 5 of `wPortChange` and signals the hub status endpoint. The change latch is cleared by `HUB_LPM_ACK_CHANGE`. Hub upstream L1 and multi-hop wake use the configuration below.
 
 [USB 2.0 Link Power Management ECN, section 4.10](https://kyb.fei.tuke.sk/PSvR/Literatura/USB2.pdf#page=24) · [USB 2.0 LPM errata, Set-and-Test request and completion codes](https://git.nefarius.at/nefarius/USB-Bluetooth-Specs/media/commit/44dc511c13f5feba7fb91625e8acb1775f3ddefe/usb_20_0702115/USB2-LPM-Errata-final.pdf#page=6)
+
+## Upstream hub L1 and cascaded wake
+
+Enable both `lpm_enable` and `hub_lpm_enable` on each hub that accepts LPM on its upstream face. Advertise its upstream capability through BOS and use the existing High-Speed full-speed termination indication when appropriate. The upstream-facing hub can accept L1 when each powered, enabled downstream link is already in L1 or L2 and there is no active port transition or TT wire operation. An enabled link still in L0 causes NYET. Enter the downstream links first when configuring a chain.
+
+The hub stops forwarding normal traffic across an upstream L1 link. When a qualified, wake-authorized downstream L1 port signals K, the hub reflects K only on that port. If its upstream link is also in L1 and has remote wake permission, it concurrently requests wake upstream. A parent hub may repeat the same operation, with the root host listening through `usb20_lpm_resume_seq`. The originating downstream port holds K until the hub observes a valid upstream end of resume. It then generates end of resume for the downstream link's speed, applies recovery and BESL if configured, and reports `C_PORT_L1` for the origin. Adjacent ports keep their existing power states.
+
+If upstream remote wake permission is clear, the requesting downstream port can complete its local resume and retain the status change for the next upstream poll. If the hub does request upstream wake but receives no valid end of resume in 944 µs, it releases downstream K and keeps that port in L1. Host-initiated upstream resume restores the upstream link. Software can subsequently clear PORT_L1 on individual downstream links.
+
+The LPM token's endpoint field is required to be zero. The responder ignores a nonzero endpoint on an EXT/LPM request, and the passive packet monitor marks that EXT token malformed.
+
+[USB 2.0 Link Power Management ECN, Figure 4-4 and Table 4-1](https://kyb.fei.tuke.sk/PSvR/Literatura/USB2.pdf#page=13) · [USB 2.0 LPM errata, wake and upstream timing](https://git.nefarius.at/nefarius/USB-Bluetooth-Specs/media/commit/44dc511c13f5feba7fb91625e8acb1775f3ddefe/usb_20_0702115/USB2-LPM-Errata-final.pdf#page=7)
 
 ## Low-Speed LPM
 

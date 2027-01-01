@@ -353,7 +353,7 @@ task automatic host_lpm_request(
   response_pid=0; status=1; completed=0;
   if(rst_n!==1 || oe!==0 || fs_low_speed_active || host_lpm_in_l1 ||
      (high_speed && lpm_low_speed) ||
-     $isunknown({addr,ep,attributes}) || attributes.reserved!=0 ||
+     $isunknown({addr,ep,attributes}) || ep!=0 || attributes.reserved!=0 ||
      response_ticks>32'hffff_ffbf || !(max_attempts inside {[1:3]})) return;
   wait_ticks=response_ticks ? response_ticks :
     (high_speed ? LPM_HS_RESPONSE_TICKS : LPM_FS_RESPONSE_TICKS);
@@ -1706,12 +1706,10 @@ endtask
 
 
 // End L1 resume using the restored packet speed and allow device recovery.
-task automatic drive_l1_resume(input time duration,service_latency=0,
-                               input realtime resume_started=-1.0,input bit wait_for_service=1);
+task automatic finish_l1_resume(input time service_latency,
+                                input realtime resume_started,input bit wait_for_service);
   realtime remaining;
-  host_lpm_service_at=(resume_started<0.0?$realtime:resume_started)+service_latency;
-  {dp_out,dm_out}=2'b01; oe=1;
-  #(duration);
+  host_lpm_service_at=resume_started+service_latency;
   {dp_out,dm_out}=2'b00;
   if(high_speed) begin
     hs_full_speed_term=0;
@@ -1726,6 +1724,15 @@ task automatic drive_l1_resume(input time duration,service_latency=0,
   remaining=host_lpm_service_at-$realtime;
   if(wait_for_service && remaining>0.0) #(remaining);
   tick();
+endtask
+
+task automatic drive_l1_resume(input time duration,service_latency=0,
+                               input realtime resume_started=-1.0,input bit wait_for_service=1);
+  realtime started;
+  started=resume_started<0.0?$realtime:resume_started;
+  {dp_out,dm_out}=2'b01; oe=1;
+  #(duration);
+  finish_l1_resume(service_latency,started,wait_for_service);
 endtask
 
 // A zero wait starts a host-initiated resume. A nonzero wait reflects a device wake.
