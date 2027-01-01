@@ -510,7 +510,8 @@ class usb20_monitor extends uvm_monitor;
       in_reset=0;
       if(pending_lpm!=null && frame==null &&
          cycle_count-lpm_cycle>(cfg.lpm_gap_ticks ? cfg.lpm_gap_ticks :
-                                (pending_lpm.high_speed ? 736 : 18)))
+                                (pending_lpm.high_speed ? usb20_chk_pkg::LPM_HS_RESPONSE_TICKS :
+                                                          usb20_chk_pkg::LPM_FS_RESPONSE_TICKS)))
         finish_lpm(0,1);
       if(transaction!=null && cfg.decode_limit && cycle_count-token_cycle>=cfg.decode_limit)
         finish_bulk(1);

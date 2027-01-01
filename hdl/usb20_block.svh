@@ -79,11 +79,11 @@ usb20_service_types::iso_pipe iso_rx;
 realtime last_packet_sop;
 
 task automatic capture_frame(output logic [31:0] words[$],responses[$],
-                             output int unsigned status,input int unsigned timeout_override=0);
+                             output int unsigned status,input int unsigned timeout_override=0,start_budget=0);
   bit done;
   fork begin
     fork
-      begin receive_packet(words,responses,status); done=1; end
+      begin receive_packet(words,responses,status,start_budget); done=1; end
       repeat(timeout_override?timeout_override:
              capture_timeout?capture_timeout:transaction_cost(1024)+512) tick();
     join_any
@@ -91,23 +91,39 @@ task automatic capture_frame(output logic [31:0] words[$],responses[$],
   end join
   if(!done) begin status=3; words.delete(); responses.delete(); oe=0; end
 endtask
+// Wait first for the resolved bus to return to idle, then for packet start.
+task automatic await_packet_start(input logic [1:0] idle_level,input int unsigned budget,
+                                  output bit started);
+  int unsigned waited;
+  bit seen_idle;
+  waited=0; seen_idle=0; started=0;
+  forever begin
+    if({dp_in,dm_in}===idle_level) seen_idle=1;
+    else if(seen_idle) begin started=1; return; end
+    if(budget && waited>=budget) return;
+    sample_edge();
+    waited++;
+  end
+endtask
+
 // Capture from resolved bus inputs. The UVM driver supplies the watchdog.
 task automatic receive_packet(
     output logic [31:0] words[$],
     output logic [31:0] responses[$],
-    output int unsigned status);
+    output int unsigned status,input int unsigned start_budget=0);
 
   logic stream[$];
   logic last_dp,v,mix;
   logic [7:0] b;
   logic [15:0] crc;
   int run_len,n;
+  bit started;
   status=0; words.delete(); responses.delete(); oe=0;
   if(high_speed) begin
     logic raw[$];
     int sync_bits,eop;
-    while({dp_in,dm_in}!==2'b00) sample_edge();
-    while({dp_in,dm_in}===2'b00) sample_edge();
+    await_packet_start(2'b00,start_budget,started);
+    if(!started) begin status=3; return; end
     last_packet_sop=$realtime;
     last_dp=1;
     while({dp_in,dm_in}!==2'b00) begin
@@ -133,8 +149,8 @@ task automatic receive_packet(
     end
     if(stream.size()<16 || ({stream[11],stream[10],stream[9],stream[8]}==5)!=(eop==40)) status=2;
   end else begin
-  while({dp_in,dm_in}!==2'b10) sample_edge();
-  while({dp_in,dm_in}===2'b10) sample_edge();
+  await_packet_start(2'b10,start_budget,started);
+  if(!started) begin status=3; return; end
   last_packet_sop=$realtime;
   last_dp=1; run_len=0;
   while({dp_in,dm_in}!==2'b00) begin
@@ -318,6 +334,54 @@ task automatic host_ls_transaction(input int unsigned token,addr,ep,input bit to
   if(rst_n!==1) response_pid=0;
 endtask
 
+// Send one LPM extended transaction while this caller owns the host link.
+task automatic host_lpm_request(
+    input logic [6:0] addr,input logic [3:0] ep,
+    input usb20_chk_pkg::lpm_attributes_t attributes,
+    output bit [3:0] response_pid,output int unsigned status,
+    input int unsigned response_ticks=0);
+  import usb20_chk_pkg::*;
+  logic [31:0] bytes[$],info[$];
+  int unsigned wait_ticks,rx_status;
+  bit completed;
+  response_pid=0; status=1; completed=0;
+  if(rst_n!==1 || oe!==0 || fs_low_speed_active ||
+     $isunknown({addr,ep,attributes}) || attributes.reserved!=0 ||
+     response_ticks>32'hffff_ffbf) return;
+  wait_ticks=response_ticks ? response_ticks :
+    (high_speed ? LPM_HS_RESPONSE_TICKS : LPM_FS_RESPONSE_TICKS);
+
+  fork begin
+    fork
+      begin
+        emit_packet_pid(EXT_PID);
+        emit_token_payload({ep,addr});
+        finish_packet(0);
+        // Two consecutive HS host packets require the longer host transmit gap.
+        repeat(high_speed?88:2) tick();
+        emit_packet_pid(LPM_SUBPID);
+        emit_token_payload(attributes);
+        finish_packet(0);
+        capture_frame(bytes,info,rx_status,wait_ticks+64,wait_ticks);
+        status=rx_status;
+        if(!rx_status) begin
+          if(info.size()!=1 || bytes.size() || $isunknown(info[0]) ||
+             !(info[0] inside {2,6,14})) status=2;
+          else response_pid=info[0][3:0];
+        end
+        // Allow the downstream packet to clear the host receiver before another service.
+        repeat(high_speed?8:2) tick();
+        completed=1;
+      end
+      wait(rst_n!==1);
+    join_any
+    disable fork;
+  end join
+  if(!completed || rst_n!==1) begin
+    oe=0; response_pid=0; status=4;
+  end
+endtask
+
 task automatic host_transaction(input int unsigned token,addr,ep,input bit toggle,
   inout logic [31:0] data[$],output int unsigned response_pid,input bit low_speed_via_hub=0);
   logic [31:0] info[$],bytes[$];
@@ -389,7 +453,7 @@ task automatic set_hub_descriptor(input bit [6:0] addr,input int unsigned max_pa
     input logic [31:0] descriptor[$],output bit ok);
   logic [31:0] data[$];
   ok=0;
-  if(host_low_speed || (high_speed ? max_packet!=64 : !(max_packet inside {8,16,32,64})) ||
+  if(fs_low_speed_active || (high_speed ? max_packet!=64 : !(max_packet inside {8,16,32,64})) ||
      !usb20_service_types::has_hub_descriptor_layout(descriptor)) return;
   data=descriptor;
   control_request(addr,{16'(descriptor.size()),16'h0000,16'h2900,16'h0720},max_packet,data,ok);
@@ -405,7 +469,7 @@ task automatic hub_tt_control(input usb20_service_types::tt_action_t action,
   bit ok;
   logic [31:0] empty[$];
   result='0; snapshot.delete(); status=1;
-  if(rst_n!==1 || !high_speed || host_low_speed || $isunknown({action,request}) ||
+  if(rst_n!==1 || !high_speed || fs_low_speed_active || $isunknown({action,request}) ||
      !request.hub_addr || !request.tt_index || (request.shared && request.tt_index!=1) ||
      !(action inside {TT_CLEAR_BUFFER,TT_RESET,TT_GET_STATE,TT_STOP,TT_RECOVER})) return;
   if(action==TT_CLEAR_BUFFER && !(request.endpoint_type inside {0,2})) return;
@@ -1214,7 +1278,7 @@ task automatic get_synch_frame(input bit [6:0] addr,input byte unsigned endpoint
   bit ok;
   logic [31:0] data[$];
   status=1; frame=0;
-  if(!addr || host_low_speed || endpoint_address[6:4]!=0 || !endpoint_address[3:0] ||
+  if(!addr || fs_low_speed_active || endpoint_address[6:4]!=0 || !endpoint_address[3:0] ||
      (high_speed?mps!=64:!(mps inside {8,16,32,64}))) return;
   control_request(addr,{16'd2,8'b0,endpoint_address,32'h0000_0c82},mps,data,ok);
   status=2;

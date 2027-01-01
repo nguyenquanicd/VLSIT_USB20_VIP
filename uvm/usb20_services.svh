@@ -982,6 +982,44 @@ endclass
 typedef usb20_service_seq #(usb20_get_interface_cmd) usb20_get_interface_seq;
 
 
+class usb20_lpm_request_cmd extends usb20_service_item;
+  `uvm_object_utils(usb20_lpm_request_cmd)
+  logic [6:0] p_addr=0;
+  logic [3:0] p_ep=0;
+  usb20_chk_pkg::lpm_attributes_t p_attributes=11'h001;
+  int unsigned p_response_ticks=0;
+  bit [3:0] p_response_pid;
+  int unsigned p_status;
+
+  function new(string name="usb20_lpm_request_cmd");
+    super.new(name);
+  endfunction
+  virtual function void do_copy(uvm_object rhs);
+    usb20_lpm_request_cmd src;
+    if(!$cast(src,rhs) || src==null) `uvm_fatal("COPY","Unexpected service item")
+    super.do_copy(rhs);
+    p_addr=src.p_addr;
+    p_ep=src.p_ep;
+    p_attributes=src.p_attributes;
+    p_response_ticks=src.p_response_ticks;
+    p_response_pid=src.p_response_pid;
+    p_status=src.p_status;
+  endfunction
+  virtual function bit do_compare(uvm_object rhs,uvm_comparer comparer);
+    usb20_lpm_request_cmd other;
+    if(!$cast(other,rhs) || other==null) return 0;
+    return p_addr===other.p_addr && p_ep===other.p_ep &&
+           p_attributes===other.p_attributes && p_response_ticks==other.p_response_ticks &&
+           p_response_pid==other.p_response_pid && p_status==other.p_status &&
+           super.do_compare(rhs,comparer);
+  endfunction
+  virtual task execute(virtual usb20_if bus);
+    bus.host_lpm_request(p_addr,p_ep,p_attributes,p_response_pid,p_status,p_response_ticks);
+    status=p_status;
+  endtask
+endclass
+typedef usb20_service_seq #(usb20_lpm_request_cmd) usb20_lpm_request_seq;
+
 class usb20_get_synch_frame_cmd extends usb20_service_item;
   `uvm_object_utils(usb20_get_synch_frame_cmd)
   bit [6:0] p_addr; // input

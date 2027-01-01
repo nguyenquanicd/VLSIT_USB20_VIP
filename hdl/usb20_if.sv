@@ -154,28 +154,36 @@ interface usb20_if(input logic clk, rst_n);
     dp_out='0; dm_out='0; oe='0; dp_out=1;
     hs_full_speed_term=0; hs_reset_probe=0; fs_low_speed_active=0;
   endtask
+  task automatic emit_packet_pid(input bit [3:0] pid);
+    bit [7:0] pid_byte;
+    pid_byte={~pid,pid};
+    oe=1; dp_out=1; dm_out=0; ones=0;
+    repeat(high_speed?31:7) emit_bit(0);
+    emit_bit(1);
+    for(int i=0;i<8;i++) emit_bit(pid_byte[i]);
+  endtask
+
+  task automatic emit_token_payload(input bit [10:0] token);
+    bit [4:0] crc;
+    bit mix;
+    crc='1;
+    for(int i=0;i<11;i++) begin
+      mix=crc[0]^token[i]; crc>>=1;
+      if(mix) crc^=5'h14;
+      emit_bit(token[i]);
+    end
+    for(int i=0;i<5;i++) emit_bit(!crc[i]);
+  endtask
+
   task automatic transfer(
     input bit [3:0] pid,
     input bit [6:0] addr,
     input bit [3:0] ep,
     output logic [31:0] result);
-    bit [10:0] token;
-    bit [4:0] crc;
-    bit [7:0] pid_byte;
-    bit mix;
     result='0;
     if(!(high_speed && (pid inside {4,12})) && !(pid inside {4'h2,4'ha,4'he,4'h1,4'h9,4'hd,4'h6})) $fatal(1,"Unsupported PID");
-    token={ep,addr}; pid_byte={~pid,pid}; crc=31;
-    oe=1; dp_out=1; dm_out=0; ones=0;
-    repeat(high_speed?31:7) emit_bit(0); emit_bit(1);
-    for(int i=0;i<8;i++) emit_bit(pid_byte[i]);
-    if(pid[1:0]==1 || pid==4) begin
-      for(int i=0;i<11;i++) begin
-        mix=crc[0]^token[i]; crc=crc>>1; if(mix) crc^=5'h14;
-        emit_bit(token[i]);
-      end
-      for(int i=0;i<5;i++) emit_bit(!crc[i]);
-    end
+    emit_packet_pid(pid);
+    if(pid[1:0]==1 || pid==4) emit_token_payload({ep,addr});
     finish_packet(pid==5);
   endtask
   clocking mon @(posedge clk);
